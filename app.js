@@ -1,6 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
-// ضع بيانات مشروعك من Supabase Dashboard -> Settings -> API
 const SUPABASE_URL = 'https://saoexdvoziihgyrnacts.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNhb2V4ZHZvemlpaGd5cm5hY3RzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTczMzgwMTEsImV4cCI6MjExMjkxNDAxMX0.NlvACA0rbVV4Z50MGPqL2byxVQZhYwxeH6vLQ4RwjKM';
 
@@ -9,6 +8,9 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 let couriersCache = [];
 let categoriesCache = [];
 let productsCache = [];
+let paymentsCache = [];
+let ordersCache = [];
+let pendingReject = null;
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -17,6 +19,32 @@ function toast(msg) {
   clearTimeout(toast._t);
   toast._t = setTimeout(() => el.classList.add('hidden'), 3200);
 }
+
+function statusPill(status) {
+  const map = {
+    pending: 'yellow',
+    pending_payment: 'yellow',
+    under_review: 'blue',
+    approved: 'green',
+    assigned_courier: 'blue',
+    delivered: 'green',
+    active: 'green',
+    paused: 'yellow',
+    rejected: 'red',
+  };
+  return `<span class="pill ${map[status] || ''}">${status || '-'}</span>`;
+}
+
+// Drawer (Mobile)
+const sidebar = document.getElementById('sidebar');
+const overlay = document.getElementById('drawerOverlay');
+const toggleDrawer = (open) => {
+  sidebar.classList.toggle('open', open);
+  overlay.classList.toggle('hidden', !open);
+};
+document.getElementById('openDrawerBtn').addEventListener('click', () => toggleDrawer(true));
+document.getElementById('closeDrawerBtn').addEventListener('click', () => toggleDrawer(false));
+overlay.addEventListener('click', () => toggleDrawer(false));
 
 // Auth
 const loginView = document.getElementById('loginView');
@@ -52,6 +80,7 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
 const titles = {
   stats: 'الإحصائيات',
   payments: 'مراجعة الدفع',
+  orders: 'جميع الطلبات',
   products: 'المنتجات والأقسام',
   alerts: 'تنبيهات الأسعار',
   broadcast: 'المراسلات والفلترة',
@@ -66,15 +95,17 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
     document.getElementById('pageTitle').textContent = titles[tab] || '';
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.add('hidden'));
     document.getElementById(`tab-${tab}`).classList.remove('hidden');
+    toggleDrawer(false);
   });
 });
 
 async function loadAll() {
-  await Promise.all([
+  await Promise.allSettled([
     loadStats(),
     loadCouriersAndCategories(),
     loadProducts(),
     loadPayments(),
+    loadOrders(),
     loadAlerts(),
     loadBroadcasts(),
     loadSettings(),
@@ -82,7 +113,9 @@ async function loadAll() {
 }
 
 async function loadStats() {
-  const { data: stats } = await supabase.from('v_dashboard_stats').select('*').maybeSingle();
+  const { data: stats, error } = await supabase.from('v_dashboard_stats').select('*').maybeSingle();
+  if (error) console.error('v_dashboard_stats error:', error);
+
   const cards = [
     ['إجمالي الطلبات', stats?.total_orders ?? 0],
     ['بانتظار المراجعة', stats?.pending_review_orders ?? 0],
@@ -95,8 +128,8 @@ async function loadStats() {
 
   const { data: top } = await supabase.from('v_top_products').select('*').limit(10);
   document.getElementById('topProductsBody').innerHTML = (top || [])
-    .map((r) => `<tr><td>${r.code}</td><td>${r.title}</td><td>${r.orders_count}</td><td>${r.total_sales}</td><td>${r.total_profit}</td></tr>`)
-    .join('');
+    .map((r) => `<tr><td><code>${r.code}</code></td><td>${r.title}</td><td>${r.orders_count}</td><td>${r.total_sales}</td><td>${r.total_profit}</td></tr>`)
+    .join('') || '<tr><td colspan="5">لا توجد مبيعات مسجلة بعد</td></tr>';
 }
 
 async function loadCouriersAndCategories() {
@@ -112,18 +145,45 @@ async function loadCouriersAndCategories() {
     .join('');
 }
 
+// Live Price Preview
+function updatePricePreview() {
+  const base = Number(document.getElementById('prodBasePrice').value || 0);
+  const type = document.getElementById('prodProfitType').value;
+  const val = Number(document.getElementById('prodProfitValue').value || 0);
+  const profit = type === 'percent' ? (base * val) / 100 : val;
+  const finalPrice = base + profit;
+  document.getElementById('pricePreview').innerHTML = `
+    <span>السعر النهائي المتوقع: <strong>${finalPrice.toFixed(2)} EGP</strong></span>
+    <span>صافي الربح للقطعة: <strong>${profit.toFixed(2)} EGP</strong></span>
+  `;
+}
+['prodBasePrice', 'prodProfitType', 'prodProfitValue'].forEach((id) => {
+  document.getElementById(id).addEventListener('input', updatePricePreview);
+});
+
 async function loadProducts() {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('products')
     .select('*, categories(name)')
     .order('created_at', { ascending: false });
+  if (error) {
+    console.error('loadProducts error:', error);
+    return;
+  }
   productsCache = data || [];
+  renderProducts();
 
   document.getElementById('broadcastProduct').innerHTML =
     '<option value="">اختر منتج (للفلاتر)</option>' +
     productsCache.map((p) => `<option value="${p.id}">${p.code} - ${p.title}</option>`).join('');
+}
 
-  document.getElementById('productsBody').innerHTML = productsCache
+function renderProducts() {
+  const q = document.getElementById('productSearch').value.trim().toLowerCase();
+  const list = productsCache.filter((p) =>
+    !q || p.code.toLowerCase().includes(q) || (p.title || '').toLowerCase().includes(q)
+  );
+  document.getElementById('productsBody').innerHTML = list
     .map((p) => `
       <tr>
         <td><code>${p.code}</code></td>
@@ -131,7 +191,7 @@ async function loadProducts() {
         <td>${p.categories?.name || '-'}</td>
         <td>${p.base_price}</td>
         <td><strong>${p.final_price}</strong></td>
-        <td>${p.status}</td>
+        <td>${statusPill(p.status)}</td>
         <td class="actions">
           <button class="sm secondary" data-toggle-prod="${p.id}" data-status="${p.status}">
             ${p.status === 'active' ? 'إيقاف' : 'تفعيل'}
@@ -140,28 +200,46 @@ async function loadProducts() {
         </td>
       </tr>
     `)
-    .join('');
+    .join('') || '<tr><td colspan="7">لا توجد منتجات مطابقة</td></tr>';
 }
+document.getElementById('productSearch').addEventListener('input', renderProducts);
 
 async function loadPayments() {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('payments')
     .select('*, orders(id, order_number, customer_name, customer_phone, total_amount, courier_id, products(title, code))')
-    .eq('status', 'pending')
     .order('created_at', { ascending: false });
 
-  const rows = data || [];
-  document.getElementById('pendingPaymentsBadge').textContent = rows.length;
+  if (error) {
+    console.error('loadPayments error:', error);
+    toast('خطأ في جلب المدفوعات: ' + error.message);
+    return;
+  }
+
+  paymentsCache = data || [];
+  const pendingCount = paymentsCache.filter((r) => r.status === 'pending').length;
+  document.getElementById('pendingPaymentsBadge').textContent = pendingCount;
+  await renderPayments();
+}
+
+async function renderPayments() {
+  const filter = document.getElementById('paymentFilter').value;
+  const rows = filter === 'all' ? paymentsCache : paymentsCache.filter((r) => r.status === filter);
 
   const html = await Promise.all(
     rows.map(async (pay) => {
       let imgTag = '-';
-      if (pay.screenshot_path) {
-        const { data: signed } = await supabase.storage
-          .from('payment-proofs')
-          .createSignedUrl(pay.screenshot_path, 300);
-        if (signed?.signedUrl) {
-          imgTag = `<a href="${signed.signedUrl}" target="_blank"><img class="proof-img" src="${signed.signedUrl}" /></a>`;
+      const path = pay.screenshot_path || pay.screenshot_url;
+      if (path) {
+        if (/^https?:\/\//i.test(path)) {
+          imgTag = `<img class="proof-img" data-lightbox="${path}" src="${path}" alt="proof" />`;
+        } else {
+          const { data: signed } = await supabase.storage
+            .from('payment-proofs')
+            .createSignedUrl(path, 300);
+          if (signed?.signedUrl) {
+            imgTag = `<img class="proof-img" data-lightbox="${signed.signedUrl}" src="${signed.signedUrl}" alt="proof" />`;
+          }
         }
       }
 
@@ -171,6 +249,11 @@ async function loadPayments() {
           .map((c) => `<option value="${c.id}" ${pay.orders?.courier_id === c.id ? 'selected' : ''}>${c.name} (${c.phone})</option>`)
           .join('');
 
+      const actions = pay.status === 'pending'
+        ? `<button class="sm" data-approve="${pay.id}" data-order="${pay.orders?.id}">موافقة</button>
+           <button class="sm danger" data-reject="${pay.id}" data-order="${pay.orders?.id}">رفض</button>`
+        : `<small style="color:var(--muted)">${pay.reject_reason || 'تمت المراجعة'}</small>`;
+
       return `
         <tr>
           <td><code>${pay.orders?.order_number || ''}</code></td>
@@ -178,29 +261,85 @@ async function loadPayments() {
           <td>${pay.orders?.products?.title || ''}</td>
           <td><strong>${pay.claimed_amount}</strong></td>
           <td>${imgTag}</td>
+          <td>${statusPill(pay.status)}</td>
           <td><select id="courier-${pay.orders?.id}">${courierOptions}</select></td>
-          <td class="actions">
-            <button class="sm" data-approve="${pay.id}" data-order="${pay.orders?.id}">موافقة</button>
-            <button class="sm danger" data-reject="${pay.id}" data-order="${pay.orders?.id}">رفض</button>
-          </td>
+          <td class="actions">${actions}</td>
         </tr>
       `;
     })
   );
 
-  document.getElementById('paymentsBody').innerHTML = html.join('') || '<tr><td colspan="7">لا توجد مدفوعات معلقة</td></tr>';
+  document.getElementById('paymentsBody').innerHTML = html.join('') || '<tr><td colspan="8">لا توجد مدفوعات في هذا التصنيف</td></tr>';
 }
+document.getElementById('paymentFilter').addEventListener('change', renderPayments);
+
+async function loadOrders() {
+  const { data, error } = await supabase
+    .from('orders')
+    .select('*, products(title, code), couriers(name, phone)')
+    .order('created_at', { ascending: false })
+    .limit(100);
+  if (error) {
+    console.error('loadOrders error:', error);
+    return;
+  }
+  ordersCache = data || [];
+  renderOrders();
+}
+
+function renderOrders() {
+  const q = document.getElementById('orderSearch').value.trim().toLowerCase();
+  const st = document.getElementById('orderStatusFilter').value;
+  const rows = ordersCache.filter((o) => {
+    const matchSt = st === 'all' || o.status === st;
+    const matchQ = !q ||
+      (o.order_number || '').toLowerCase().includes(q) ||
+      (o.customer_name || '').toLowerCase().includes(q) ||
+      (o.customer_phone || '').toLowerCase().includes(q);
+    return matchSt && matchQ;
+  });
+
+  document.getElementById('ordersBody').innerHTML = rows
+    .map((o) => `
+      <tr>
+        <td><code>${o.order_number}</code></td>
+        <td>${o.customer_name || '-'}<br><small>${o.customer_phone || ''}</small></td>
+        <td>${o.products?.title || '-'}</td>
+        <td>${o.qty}</td>
+        <td><strong>${o.total_amount}</strong></td>
+        <td>${statusPill(o.status)}</td>
+        <td>${o.couriers ? `${o.couriers.name}` : '-'}</td>
+        <td>
+          <select class="sm" data-order-status="${o.id}" style="width:auto;padding:5px 8px;font-size:12px;">
+            ${['pending_payment','under_review','approved','assigned_courier','delivered','rejected']
+              .map((s) => `<option value="${s}" ${o.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+          </select>
+        </td>
+      </tr>
+    `)
+    .join('') || '<tr><td colspan="8">لا توجد طلبات مطابقة</td></tr>';
+}
+document.getElementById('orderSearch').addEventListener('input', renderOrders);
+document.getElementById('orderStatusFilter').addEventListener('change', renderOrders);
+
+document.getElementById('ordersBody').addEventListener('change', async (e) => {
+  const orderId = e.target.dataset.orderStatus;
+  if (!orderId) return;
+  const { error } = await supabase.from('orders').update({ status: e.target.value }).eq('id', orderId);
+  if (error) return toast(error.message);
+  toast('تم تحديث حالة الطلب');
+  await loadOrders();
+});
 
 async function loadAlerts() {
   const { data } = await supabase
     .from('price_alerts')
-    .select('*, products(code, title, status)')
+    .select('*, products(id, code, title, status)')
     .order('created_at', { ascending: false })
-    .limit(30);
+    .limit(40);
 
   const rows = data || [];
-  const unread = rows.filter((r) => !r.is_read_dashboard).length;
-  document.getElementById('alertsBadge').textContent = unread;
+  document.getElementById('alertsBadge').textContent = rows.filter((r) => !r.is_read_dashboard).length;
 
   document.getElementById('alertsBody').innerHTML = rows
     .map((a) => `
@@ -210,10 +349,13 @@ async function loadAlerts() {
         <td>${a.old_final_price} ← ${a.new_final_price}</td>
         <td>${a.diff_amount}</td>
         <td>${a.whatsapp_sent ? '✅' : '⏳'}</td>
-        <td>${a.is_read_dashboard ? 'مقروء' : `<button class="sm secondary" data-read-alert="${a.id}">تحديد كمقروء</button>`}</td>
+        <td class="actions">
+          ${a.is_read_dashboard ? 'مقروء' : `<button class="sm secondary" data-read-alert="${a.id}">تحديد كمقروء</button>`}
+          ${a.products?.status === 'paused' ? `<button class="sm" data-activate-prod="${a.products.id}">تفعيل المنتج</button>` : ''}
+        </td>
       </tr>
     `)
-    .join('');
+    .join('') || '<tr><td colspan="6">لا توجد تنبيهات أسعار</td></tr>';
 }
 
 async function loadBroadcasts() {
@@ -224,8 +366,8 @@ async function loadBroadcasts() {
     .limit(20);
 
   document.getElementById('broadcastsBody').innerHTML = (data || [])
-    .map((b) => `<tr><td>${b.target_type}</td><td>${b.message_text}</td><td>${b.status}</td><td>${new Date(b.created_at).toLocaleString('ar-EG')}</td></tr>`)
-    .join('');
+    .map((b) => `<tr><td>${b.target_type}</td><td>${b.message_text}</td><td>${statusPill(b.status)}</td><td>${new Date(b.created_at).toLocaleString('ar-EG')}</td></tr>`)
+    .join('') || '<tr><td colspan="4">لا توجد مراسلات سابقة</td></tr>';
 }
 
 async function loadSettings() {
@@ -239,7 +381,19 @@ async function loadSettings() {
   document.getElementById('setPayInstructions').value = data.payment_instructions || '';
 }
 
-// Events
+// Global Click Handlers (Lightbox / Approve / Reject / Products / Alerts)
+document.addEventListener('click', (e) => {
+  const imgUrl = e.target.dataset?.lightbox;
+  if (imgUrl) {
+    document.getElementById('lightboxImg').src = imgUrl;
+    document.getElementById('lightboxDownload').href = imgUrl;
+    document.getElementById('lightboxModal').classList.remove('hidden');
+  }
+});
+document.getElementById('closeLightboxBtn').addEventListener('click', () => {
+  document.getElementById('lightboxModal').classList.add('hidden');
+});
+
 document.getElementById('refreshBtn').addEventListener('click', loadAll);
 
 document.getElementById('categoryForm').addEventListener('submit', async (e) => {
@@ -271,6 +425,7 @@ document.getElementById('productForm').addEventListener('submit', async (e) => {
   const { error } = await supabase.from('products').upsert(payload, { onConflict: 'code' });
   if (error) return toast(error.message);
   e.target.reset();
+  updatePricePreview();
   toast('تم حفظ المنتج وسيتم نشره تلقائياً إن كان active');
   await loadProducts();
 });
@@ -278,7 +433,6 @@ document.getElementById('productForm').addEventListener('submit', async (e) => {
 document.getElementById('productsBody').addEventListener('click', async (e) => {
   const toggleId = e.target.dataset.toggleProd;
   const republishId = e.target.dataset.republish;
-
   if (toggleId) {
     const next = e.target.dataset.status === 'active' ? 'paused' : 'active';
     await supabase.from('products').update({ status: next }).eq('id', toggleId);
@@ -290,6 +444,19 @@ document.getElementById('productsBody').addEventListener('click', async (e) => {
     toast('تمت جدولة إعادة النشر في الجروب');
     await loadProducts();
   }
+});
+
+// Approve / Reject Modal
+const rejectModal = document.getElementById('rejectModal');
+const rejectPreset = document.getElementById('rejectPreset');
+const rejectReasonInput = document.getElementById('rejectReasonInput');
+
+rejectPreset.addEventListener('change', () => {
+  if (rejectPreset.value) rejectReasonInput.value = rejectPreset.value;
+});
+document.getElementById('cancelRejectBtn').addEventListener('click', () => {
+  pendingReject = null;
+  rejectModal.classList.add('hidden');
 });
 
 document.getElementById('paymentsBody').addEventListener('click', async (e) => {
@@ -307,25 +474,41 @@ document.getElementById('paymentsBody').addEventListener('click', async (e) => {
       .update({ status: 'approved', reviewed_at: new Date().toISOString(), customer_notified: false })
       .eq('id', approveId);
     toast('تمت الموافقة وسيتم إشعار العميل بالمندوب');
-    await Promise.all([loadPayments(), loadStats()]);
+    await Promise.allSettled([loadPayments(), loadOrders(), loadStats()]);
   }
 
   if (rejectId) {
-    const reason = prompt('سبب الرفض (اختياري):') || 'تعذر التحقق من الإيصال';
-    await supabase
-      .from('payments')
-      .update({ status: 'rejected', reject_reason: reason, reviewed_at: new Date().toISOString(), customer_notified: false })
-      .eq('id', rejectId);
-    toast('تم الرفض وسيتم إشعار العميل');
-    await Promise.all([loadPayments(), loadStats()]);
+    pendingReject = { rejectId };
+    rejectReasonInput.value = rejectPreset.value;
+    rejectModal.classList.remove('hidden');
   }
+});
+
+document.getElementById('confirmRejectBtn').addEventListener('click', async () => {
+  if (!pendingReject) return;
+  const reason = rejectReasonInput.value.trim() || 'تعذر التحقق من الإيصال';
+  await supabase
+    .from('payments')
+    .update({ status: 'rejected', reject_reason: reason, reviewed_at: new Date().toISOString(), customer_notified: false })
+    .eq('id', pendingReject.rejectId);
+  pendingReject = null;
+  rejectModal.classList.add('hidden');
+  toast('تم الرفض وسيتم إشعار العميل');
+  await Promise.allSettled([loadPayments(), loadOrders(), loadStats()]);
 });
 
 document.getElementById('alertsBody').addEventListener('click', async (e) => {
   const id = e.target.dataset.readAlert;
-  if (!id) return;
-  await supabase.from('price_alerts').update({ is_read_dashboard: true }).eq('id', id);
-  await loadAlerts();
+  const prodId = e.target.dataset.activateProd;
+  if (id) {
+    await supabase.from('price_alerts').update({ is_read_dashboard: true }).eq('id', id);
+    await loadAlerts();
+  }
+  if (prodId) {
+    await supabase.from('products').update({ status: 'active' }).eq('id', prodId);
+    toast('تم تفعيل المنتج');
+    await Promise.allSettled([loadAlerts(), loadProducts()]);
+  }
 });
 
 document.getElementById('broadcastForm').addEventListener('submit', async (e) => {
