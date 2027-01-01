@@ -174,11 +174,19 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
   });
 });
 
+let loadingStartedAt = 0;
+
 async function loadAll({ silent = false } = {}) {
-  if (isLoadingAll) return;
+  // فك القفل تلقائياً لو مرّ أكثر من 15 ثانية (حماية من تعليق سابق)
+  if (isLoadingAll && Date.now() - loadingStartedAt < 15000) {
+    return;
+  }
+
   isLoadingAll = true;
+  loadingStartedAt = Date.now();
+
   try {
-    await Promise.allSettled([
+    const results = await Promise.allSettled([
       loadStats(),
       loadCouriersAndCategories(),
       loadProducts(),
@@ -188,7 +196,16 @@ async function loadAll({ silent = false } = {}) {
       loadBroadcasts(),
       loadSettings(),
     ]);
+
+    const failed = results.filter((r) => r.status === 'rejected');
+    if (failed.length) {
+      console.warn('Some loaders rejected:', failed);
+    }
+
     if (!silent) toast('تم تحديث البيانات');
+  } catch (err) {
+    console.error('loadAll error:', err);
+    if (!silent) toast('حصل خطأ أثناء التحديث');
   } finally {
     isLoadingAll = false;
   }
@@ -612,17 +629,32 @@ async function loadSettings() {
   document.getElementById('setPayInstructions').value = data.payment_instructions || '';
 }
 
-// Lightbox
+const lightboxModal = document.getElementById('lightboxModal');
+const lightboxImg = document.getElementById('lightboxImg');
+const lightboxDownload = document.getElementById('lightboxDownload');
+
 document.addEventListener('click', (e) => {
-  const imgUrl = e.target.dataset?.lightbox;
-  if (imgUrl) {
-    document.getElementById('lightboxImg').src = imgUrl;
-    document.getElementById('lightboxDownload').href = imgUrl;
-    document.getElementById('lightboxModal').classList.remove('hidden');
-  }
+  const trigger = e.target.closest?.('[data-lightbox]');
+  if (!trigger) return;
+
+  const imgUrl = trigger.dataset.lightbox;
+  if (!imgUrl || !lightboxModal || !lightboxImg) return;
+
+  lightboxImg.src = imgUrl;
+  if (lightboxDownload) lightboxDownload.href = imgUrl;
+  lightboxModal.classList.remove('hidden');
 });
-document.getElementById('closeLightboxBtn').addEventListener('click', () => {
-  document.getElementById('lightboxModal').classList.add('hidden');
+
+document.getElementById('closeLightboxBtn')?.addEventListener('click', () => {
+  lightboxModal?.classList.add('hidden');
+  if (lightboxImg) lightboxImg.src = '';
+});
+
+lightboxModal?.addEventListener('click', (e) => {
+  if (e.target === lightboxModal) {
+    lightboxModal.classList.add('hidden');
+    if (lightboxImg) lightboxImg.src = '';
+  }
 });
 
 refreshBtn.addEventListener('click', () => loadAll());
@@ -759,6 +791,11 @@ document.getElementById('settingsForm').addEventListener('submit', async (e) => 
   }).eq('id', 1);
   if (error) return toast(error.message);
   toast('تم حفظ الإعدادات');
+});
+
+document.getElementById('refreshBtn')?.addEventListener('click', async () => {
+  isLoadingAll = false;
+  await loadAll({ silent: false });
 });
 
 document.getElementById('courierForm').addEventListener('submit', async (e) => {
