@@ -1,8 +1,8 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 // ضع بيانات مشروعك من Supabase Dashboard -> Settings -> API
-const SUPABASE_URL = 'https://YOUR_PROJECT_ID.supabase.co';
-const SUPABASE_ANON_KEY = 'YOUR_ANON_PUBLIC_KEY';
+const SUPABASE_URL = 'https://saoexdvoziihgyrnacts.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNhb2V4ZHZvemlpaGd5cm5hY3RzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTczMzgwMTEsImV4cCI6MjExMjkxNDAxMX0.NlvACA0rbVV4Z50MGPqL2byxVQZhYwxeH6vLQ4RwjKM';
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
