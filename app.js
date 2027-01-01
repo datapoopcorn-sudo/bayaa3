@@ -12,6 +12,11 @@ let paymentsCache = [];
 let ordersCache = [];
 let pendingReject = null;
 
+let autoRefreshTimer = null;
+let autoRefreshEnabled = true;
+let realtimeChannel = null;
+let isLoadingAll = false;
+
 function toast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
@@ -32,6 +37,8 @@ function statusPill(status) {
     paused: 'yellow',
     rejected: 'red',
     out_of_stock: 'red',
+    sent: 'green',
+    failed: 'red',
   };
   return `<span class="pill ${map[status] || ''}">${status || '-'}</span>`;
 }
@@ -47,6 +54,66 @@ document.getElementById('openDrawerBtn').addEventListener('click', () => toggleD
 document.getElementById('closeDrawerBtn').addEventListener('click', () => toggleDrawer(false));
 overlay.addEventListener('click', () => toggleDrawer(false));
 
+// Auto-refresh toggle button in topbar
+const refreshBtn = document.getElementById('refreshBtn');
+const topbarFilters = refreshBtn?.parentElement;
+let autoBtn = document.getElementById('autoRefreshBtn');
+if (!autoBtn && topbarFilters) {
+  autoBtn = document.createElement('button');
+  autoBtn.id = 'autoRefreshBtn';
+  autoBtn.type = 'button';
+  autoBtn.className = 'secondary sm';
+  autoBtn.textContent = '⏱️ تلقائي: ON';
+  topbarFilters.appendChild(autoBtn);
+}
+
+function startAutoRefresh() {
+  stopAutoRefresh();
+  if (!autoRefreshEnabled) return;
+  autoRefreshTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      loadAll({ silent: true });
+    }
+  }, 30_000);
+}
+
+function stopAutoRefresh() {
+  if (autoRefreshTimer) {
+    clearInterval(autoRefreshTimer);
+    autoRefreshTimer = null;
+  }
+}
+
+autoBtn?.addEventListener('click', () => {
+  autoRefreshEnabled = !autoRefreshEnabled;
+  autoBtn.textContent = autoRefreshEnabled ? '⏱️ تلقائي: ON' : '⏱️ تلقائي: OFF';
+  if (autoRefreshEnabled) {
+    startAutoRefresh();
+    toast('تم تشغيل التحديث التلقائي');
+  } else {
+    stopAutoRefresh();
+    toast('تم إيقاف التحديث التلقائي');
+  }
+});
+
+function setupRealtime() {
+  if (realtimeChannel) {
+    supabase.removeChannel(realtimeChannel);
+    realtimeChannel = null;
+  }
+  realtimeChannel = supabase
+    .channel('bayaa-admin-live')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'payments' }, () => loadPayments())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, () => {
+      loadOrders();
+      loadStats();
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => loadProducts())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'price_alerts' }, () => loadAlerts())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'broadcast_logs' }, () => loadBroadcasts())
+    .subscribe();
+}
+
 // Auth
 const loginView = document.getElementById('loginView');
 const appView = document.getElementById('appView');
@@ -57,7 +124,14 @@ async function syncAuth() {
     loginView.classList.add('hidden');
     appView.classList.remove('hidden');
     await loadAll();
+    setupRealtime();
+    startAutoRefresh();
   } else {
+    stopAutoRefresh();
+    if (realtimeChannel) {
+      supabase.removeChannel(realtimeChannel);
+      realtimeChannel = null;
+    }
     appView.classList.add('hidden');
     loginView.classList.remove('hidden');
   }
@@ -100,17 +174,24 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
   });
 });
 
-async function loadAll() {
-  await Promise.allSettled([
-    loadStats(),
-    loadCouriersAndCategories(),
-    loadProducts(),
-    loadPayments(),
-    loadOrders(),
-    loadAlerts(),
-    loadBroadcasts(),
-    loadSettings(),
-  ]);
+async function loadAll({ silent = false } = {}) {
+  if (isLoadingAll) return;
+  isLoadingAll = true;
+  try {
+    await Promise.allSettled([
+      loadStats(),
+      loadCouriersAndCategories(),
+      loadProducts(),
+      loadPayments(),
+      loadOrders(),
+      loadAlerts(),
+      loadBroadcasts(),
+      loadSettings(),
+    ]);
+    if (!silent) toast('تم تحديث البيانات');
+  } finally {
+    isLoadingAll = false;
+  }
 }
 
 async function loadStats() {
@@ -334,18 +415,23 @@ async function resolveProofUrl(pay) {
   if (!raw) return { url: null, reason: 'لا يوجد مسار صورة' };
   if (/^https?:\/\//i.test(raw)) return { url: raw, reason: null };
 
-  // تنظيف بادئات شائعة لو وُجدت
-  raw = raw.replace(/^payment-proofs\//, '').replace(/^\/+/, '');
+  const candidates = [
+    raw,
+    raw.replace(/^payment-proofs\//, '').replace(/^\/+/, ''),
+    raw.replace(/^public\//, '').replace(/^\/+/, ''),
+  ];
+  const unique = [...new Set(candidates.filter(Boolean))];
 
-  const { data, error } = await supabase.storage
-    .from('payment-proofs')
-    .createSignedUrl(raw, 300);
-
-  if (error || !data?.signedUrl) {
-    console.warn('Signed URL failed for', raw, error?.message);
-    return { url: null, reason: error?.message || 'تعذر توليد رابط الإيصال' };
+  for (const candidate of unique) {
+    const { data, error } = await supabase.storage
+      .from('payment-proofs')
+      .createSignedUrl(candidate, 300);
+    if (!error && data?.signedUrl) {
+      return { url: data.signedUrl, reason: null };
+    }
   }
-  return { url: data.signedUrl, reason: null };
+
+  return { url: null, reason: `Object not found (${raw})` };
 }
 
 async function loadPayments() {
@@ -496,14 +582,21 @@ async function loadAlerts() {
 
 // Broadcasts
 async function loadBroadcasts() {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('broadcast_logs')
     .select('*')
     .order('created_at', { ascending: false })
     .limit(20);
 
+  if (error) {
+    console.warn('loadBroadcasts error:', error.message);
+    document.getElementById('broadcastsBody').innerHTML =
+      `<tr><td colspan="4" style="color:var(--warn)">تحقق من أعمدة broadcast_logs: ${error.message}</td></tr>`;
+    return;
+  }
+
   document.getElementById('broadcastsBody').innerHTML = (data || [])
-    .map((b) => `<tr><td>${b.target_type}</td><td>${b.message_text}</td><td>${statusPill(b.status)}</td><td>${new Date(b.created_at).toLocaleString('ar-EG')}</td></tr>`)
+    .map((b) => `<tr><td>${b.target_type}</td><td>${b.message_text}</td><td>${statusPill(b.status || 'sent')}</td><td>${new Date(b.created_at).toLocaleString('ar-EG')}</td></tr>`)
     .join('') || '<tr><td colspan="4">لا توجد مراسلات سابقة</td></tr>';
 }
 
@@ -532,7 +625,7 @@ document.getElementById('closeLightboxBtn').addEventListener('click', () => {
   document.getElementById('lightboxModal').classList.add('hidden');
 });
 
-document.getElementById('refreshBtn').addEventListener('click', loadAll);
+refreshBtn.addEventListener('click', () => loadAll());
 
 // Category & Product Create
 document.getElementById('categoryForm').addEventListener('submit', async (e) => {
