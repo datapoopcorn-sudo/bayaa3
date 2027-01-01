@@ -154,6 +154,7 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
 
 // Tabs
 const titles = {
+  tracker: 'تتبع أمازون',
   stats: 'الإحصائيات',
   customers: 'العملاء',
   payments: 'مراجعة الدفع',
@@ -241,11 +242,218 @@ async function loadCouriersAndCategories() {
   ]);
   couriersCache = couriers || [];
   categoriesCache = cats || [];
+  bulkCategory = cats || [];
 
   document.getElementById('prodCategory').innerHTML = categoriesCache
     .map((c) => `<option value="${c.id}">${c.name}</option>`)
     .join('');
 }
+
+function extractAsinCode(url) {
+  const m = String(url || '').match(/\/(?:dp|gp\/product)\/([A-Z0-9]{8,12})/i);
+  return m ? `AMZ-${m[1].toUpperCase()}` : `AMZ-${Date.now().toString().slice(-6)}`;
+}
+
+async function fetchAmazonMeta(url) {
+  const res = await fetch(`/api/amazon-price?url=${encodeURIComponent(url)}`);
+  if (!res.ok) throw new Error('تعذر جلب بيانات أمازون');
+  return res.json();
+}
+
+function renderTracker() {
+  const body = document.getElementById('trackerBody');
+  if (!body) return;
+  const q = (document.getElementById('trackerSearch')?.value || '').trim().toLowerCase();
+
+  const list = productsCache.filter(
+    (p) =>
+      (p.amazon_url || p.monitor_enabled) &&
+      (!q || (p.code || '').toLowerCase().includes(q) || (p.title || '').toLowerCase().includes(q))
+  );
+
+  body.innerHTML =
+    list
+      .map((p) => {
+        const amzPrice = p.last_amazon_price ?? '-';
+        return `
+          <tr>
+            <td><code>${p.code}</code></td>
+            <td>${p.title || '-'}</td>
+            <td>${amzPrice}</td>
+            <td>${p.base_price ?? 0}</td>
+            <td><strong>${p.final_price ?? 0}</strong></td>
+            <td>
+              <button class="sm secondary" data-toggle-monitor="${p.id}" data-mon="${p.monitor_enabled ? '1' : '0'}">
+                ${p.monitor_enabled ? '✅ مفعّل' : '⏸️ متوقف'}
+              </button>
+            </td>
+            <td>${statusPill(p.status)}</td>
+            <td class="actions">
+              <button class="sm secondary" data-sync-amazon="${p.id}">تحديث من أمازون</button>
+              <button class="sm secondary" data-edit-prod="${p.id}">تعديل</button>
+              <button class="sm" data-alert-prod="${p.id}">تنبيه</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join('') || '<tr><td colspan="8">لا توجد منتجات متابعة بعد</td></tr>';
+}
+
+document.getElementById('trackerSearch')?.addEventListener('input', renderTracker);
+
+document.getElementById('bulkAmazonForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const urls = document
+    .getElementById('bulkAmazonUrls')
+    .value.split(/\r?\n/)
+    .map((u) => u.trim())
+    .filter(Boolean);
+
+  if (!urls.length) return toast('اكتب رابطاً واحداً على الأقل');
+
+  const categoryId = document.getElementById('bulkCategory').value || null;
+  const profitType = document.getElementById('bulkProfitType').value;
+  const profitValue = Number(document.getElementById('bulkProfitValue').value || 0);
+  const status = document.getElementById('bulkStatus').value;
+  const monitorEnabled = document.getElementById('bulkMonitorEnabled').checked;
+
+  const rows = urls.map((url) => {
+    const code = extractAsinCode(url);
+    return {
+      code,
+      title: code,
+      amazon_url: url,
+      category_id: categoryId,
+      base_price: 0,
+      profit_type: profitType,
+      profit_value: profitValue,
+      status,
+      monitor_enabled: monitorEnabled,
+      silent_import: true,
+      // مهم: لا نضع last_published_at = null إذا كنت لا تريد نشره تلقائياً
+      last_published_at: new Date().toISOString(),
+    };
+  });
+
+  const { error } = await supabase.from('products').upsert(rows, { onConflict: 'code' });
+  if (error) return toast('فشل الإضافة: ' + error.message);
+
+  e.target.reset();
+  toast(`تمت إضافة ${rows.length} منتج في قائمة البوت بدون تنبيه الجروب`);
+  await loadProducts();
+  renderTracker();
+});
+
+document.getElementById('trackerBody')?.addEventListener('click', async (e) => {
+  const syncId = e.target.dataset.syncAmazon;
+  const monId = e.target.dataset.toggleMonitor;
+
+  if (monId) {
+    const next = e.target.dataset.mon !== '1';
+    await supabase.from('products').update({ monitor_enabled: next }).eq('id', monId);
+    toast(next ? 'تم تفعيل المراقبة' : 'تم إيقاف المراقبة');
+    await loadProducts();
+    renderTracker();
+    return;
+  }
+
+  if (syncId) {
+    const prod = productsCache.find((p) => p.id === syncId);
+    if (!prod?.amazon_url) return toast('المنتج ليس له رابط أمازون');
+    try {
+      const meta = await fetchAmazonMeta(prod.amazon_url);
+      if (meta.blocked || meta.price == null) {
+        return toast('أمازون حجب القراءة التلقائية؛ عدّل السعر من زر تعديل');
+      }
+      await supabase
+        .from('products')
+        .update({
+          title: meta.title || prod.title,
+          image_url: meta.imageUrl || prod.image_url,
+          last_amazon_price: meta.price,
+          last_checked_at: new Date().toISOString(),
+        })
+        .eq('id', prod.id);
+      toast(`تم تحديث ${prod.code} (سعر أمازون: ${meta.price})`);
+      await loadProducts();
+      renderTracker();
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+});
+
+document.getElementById('checkAllAmazonBtn')?.addEventListener('click', async () => {
+  const targets = productsCache.filter((p) => p.monitor_enabled && p.amazon_url);
+  if (!targets.length) return toast('لا توجد منتجات مفعّلة للمراقبة');
+
+  let updated = 0;
+  for (const prod of targets) {
+    try {
+      const meta = await fetchAmazonMeta(prod.amazon_url);
+      if (meta.price != null) {
+        await supabase
+          .from('products')
+          .update({
+            title: meta.title || prod.title,
+            image_url: meta.imageUrl || prod.image_url,
+            last_amazon_price: meta.price,
+            last_checked_at: new Date().toISOString(),
+          })
+          .eq('id', prod.id);
+        updated++;
+      }
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, 1500));
+  }
+  toast(`تم تحديث ${updated} من ${targets.length} منتج`);
+  await loadProducts();
+  renderTracker();
+});
+
+const priceReportModal = document.getElementById('priceReportModal');
+document.getElementById('closePriceReportBtn')?.addEventListener('click', () => priceReportModal.classList.add('hidden'));
+
+document.getElementById('openPriceReportBtn')?.addEventListener('click', () => {
+  const changed = productsCache.filter(
+    (p) =>
+      p.last_amazon_price != null &&
+      Number(p.last_amazon_price) !== Number(p.base_price)
+  );
+
+  document.getElementById('priceReportBody').innerHTML =
+    changed
+      .map((p) => {
+        const diff = (Number(p.last_amazon_price) - Number(p.base_price)).toFixed(2);
+        return `
+          <tr>
+            <td>${p.title} (<code>${p.code}</code>)</td>
+            <td>${p.base_price}</td>
+            <td><strong>${p.last_amazon_price}</strong></td>
+            <td>${diff > 0 ? `+${diff}` : diff}</td>
+            <td class="actions">
+              <button class="sm" data-apply-amz-price="${p.id}" data-price="${p.last_amazon_price}">تعديل سعر أمازون</button>
+              <button class="sm secondary" data-alert-prod="${p.id}">تنبيه</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join('') || '<tr><td colspan="5">لا توجد فروقات أسعار حالياً</td></tr>';
+
+  priceReportModal.classList.remove('hidden');
+});
+
+document.getElementById('priceReportBody')?.addEventListener('click', async (e) => {
+  const id = e.target.dataset.applyAmzPrice;
+  if (!id) return;
+  const newPrice = Number(e.target.dataset.price);
+  const { error } = await supabase.from('products').update({ base_price: newPrice }).eq('id', id);
+  if (error) return toast('فشل التحديث: ' + error.message);
+  toast('تم تحديث السعر الأساسي بسعر أمازون');
+  await loadProducts();
+  renderTracker();
+  document.getElementById('openPriceReportBtn').click();
+});
 
 // Live Price Preview (إضافة منتج جديد)
 function updatePricePreview() {
