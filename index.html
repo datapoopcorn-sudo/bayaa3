@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>بياع — لوحة التحكم</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-2: #0b1220;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #22c55e;
+      --accent-2: #38bdf8;
+      --danger: #ef4444;
+      --warn: #f59e0b;
+      --border: #334155;
+    }
+    * { box-sizing: border-box; font-family: 'Cairo', sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); }
+    .hidden { display: none !important; }
+
+    /* Login */
+    .login-wrap {
+      min-height: 100vh; display: grid; place-items: center; padding: 20px;
+    }
+    .login-card {
+      width: 100%; max-width: 400px; background: var(--panel);
+      border: 1px solid var(--border); border-radius: 16px; padding: 28px;
+    }
+    .login-card h1 { margin: 0 0 6px; font-size: 24px; }
+    .login-card p { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
+
+    /* Layout */
+    .app { display: flex; min-height: 100vh; }
+    aside {
+      width: 250px; background: var(--panel-2); border-left: 1px solid var(--border);
+      padding: 20px 14px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .brand { font-size: 20px; font-weight: 800; padding: 6px 10px 16px; color: var(--accent); }
+    .nav-btn {
+      width: 100%; text-align: right; background: transparent; color: var(--text);
+      border: 0; border-radius: 10px; padding: 11px 14px; cursor: pointer; font-size: 14px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .nav-btn:hover, .nav-btn.active { background: var(--panel); color: var(--accent-2); }
+    .badge {
+      background: var(--danger); color: #fff; font-size: 11px;
+      padding: 2px 8px; border-radius: 999px; font-weight: 700;
+    }
+    main { flex: 1; padding: 24px; overflow-x: auto; }
+    .topbar {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 20px; gap: 12px; flex-wrap: wrap;
+    }
+
+    /* Cards & Grids */
+    .stats-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 14px; margin-bottom: 22px;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 14px; padding: 18px; margin-bottom: 18px;
+    }
+    .stat-label { color: var(--muted); font-size: 13px; }
+    .stat-val { font-size: 24px; font-weight: 800; margin-top: 6px; }
+
+    /* Forms & Tables */
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+    input, select, textarea {
+      width: 100%; background: var(--panel-2); color: var(--text);
+      border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 14px;
+    }
+    textarea { min-height: 90px; resize: vertical; }
+    button {
+      background: var(--accent); color: #052e16; border: 0; border-radius: 10px;
+      padding: 10px 16px; font-weight: 700; cursor: pointer; font-size: 14px;
+    }
+    button.secondary { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
+    button.danger { background: var(--danger); color: #fff; }
+    button.warn { background: var(--warn); color: #111827; }
+    button.sm { padding: 6px 10px; font-size: 12px; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 10px; border-bottom: 1px solid var(--border); text-align: right; vertical-align: middle; }
+    th { color: var(--muted); font-weight: 700; }
+    .proof-img { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border); }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .toast {
+      position: fixed; bottom: 20px; left: 20px; background: var(--panel-2);
+      border: 1px solid var(--accent); color: var(--text); padding: 12px 18px;
+      border-radius: 12px; z-index: 99; box-shadow: 0 10px 25px rgba(0,0,0,.4);
+    }
+  </style>
+</head>
+<body>
+  <!-- تسجيل الدخول -->
+  <section id="loginView" class="login-wrap">
+    <form id="loginForm" class="login-card">
+      <h1>لوحة تحكم بياع</h1>
+      <p>سجّل دخول الأدمن لإدارة المنتجات، المدفوعات، والأسعار</p>
+      <div style="margin-bottom:12px;">
+        <label>البريد الإلكتروني</label>
+        <input type="email" id="emailInput" required placeholder="admin@bayaa.local" />
+      </div>
+      <div style="margin-bottom:16px;">
+        <label>كلمة المرور</label>
+        <input type="password" id="passwordInput" required placeholder="••••••••" />
+      </div>
+      <button type="submit" style="width:100%;">دخول</button>
+    </form>
+  </section>
+
+  <!-- التطبيق الرئيسي -->
+  <section id="appView" class="app hidden">
+    <aside>
+      <div class="brand">🛒 بياع — Admin</div>
+      <button class="nav-btn active" data-tab="stats">الإحصائيات</button>
+      <button class="nav-btn" data-tab="payments">
+        مراجعة الدفع <span id="pendingPaymentsBadge" class="badge">0</span>
+      </button>
+      <button class="nav-btn" data-tab="products">المنتجات والأقسام</button>
+      <button class="nav-btn" data-tab="alerts">
+        تنبيهات الأسعار <span id="alertsBadge" class="badge">0</span>
+      </button>
+      <button class="nav-btn" data-tab="broadcast">المراسلات والفلترة</button>
+      <button class="nav-btn" data-tab="settings">الإعدادات والمندوبين</button>
+      <div style="margin-top:auto;">
+        <button id="logoutBtn" class="secondary" style="width:100%;">تسجيل الخروج</button>
+      </div>
+    </aside>
+
+    <main>
+      <div class="topbar">
+        <h2 id="pageTitle" style="margin:0;">الإحصائيات</h2>
+        <button id="refreshBtn" class="secondary sm">تحديث البيانات</button>
+      </div>
+
+      <!-- 1. الإحصائيات -->
+      <div id="tab-stats" class="tab-panel">
+        <div id="statsCards" class="stats-grid"></div>
+        <div class="card">
+          <h3 style="margin-top:0;">أكثر المنتجات مبيعاً</h3>
+          <table>
+            <thead>
+              <tr><th>الكود</th><th>المنتج</th><th>الطلبات</th><th>الإجمالي</th><th>الربح التقديري</th></tr>
+            </thead>
+            <tbody id="topProductsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 2. مراجعة الدفع -->
+      <div id="tab-payments" class="tab-panel hidden">
+        <div class="card">
+          <h3 style="margin-top:0;">طلبات الدفع بانتظار المراجعة</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>الفاتورة</th><th>العميل</th><th>المنتج</th><th>المبلغ</th>
+                <th>الإيصال</th><th>المندوب</th><th>إجراء</th>
+              </tr>
+            </thead>
+            <tbody id="paymentsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 3. المنتجات والأقسام -->
+      <div id="tab-products" class="tab-panel hidden">
+        <div class="card">
+          <h3 style="margin-top:0;">إضافة قسم جديد</h3>
+          <form id="categoryForm" class="grid-2">
+            <input id="catName" placeholder="اسم القسم (مثال: إكسسوارات)" required />
+            <input id="catSlug" placeholder="Slug (مثال: accessories)" required />
+            <button type="submit">إضافة قسم</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">إضافة / تحديث منتج</h3>
+          <form id="productForm" class="grid-2">
+            <input id="prodCode" placeholder="الكود (مثال: PRD102)" required />
+            <select id="prodCategory"></select>
+            <input id="prodTitle" placeholder="اسم المنتج" required />
+            <input id="prodAmazonUrl" placeholder="رابط أمازون (اختياري)" />
+            <input id="prodImageUrl" placeholder="رابط صورة المنتج" />
+            <input id="prodBasePrice" type="number" step="0.01" placeholder="السعر الأساسي" required />
+            <select id="prodProfitType">
+              <option value="fixed">ربح ثابت (EGP)</option>
+              <option value="percent">نسبة مئوية (%)</option>
+            </select>
+            <input id="prodProfitValue" type="number" step="0.01" placeholder="قيمة الربح" required />
+            <select id="prodStatus">
+              <option value="active">active (نشر تلقائي)</option>
+              <option value="paused">paused (متوقف)</option>
+            </select>
+            <button type="submit">حفظ المنتج</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">قائمة المنتجات</h3>
+          <table>
+            <thead>
+              <tr><th>الكود</th><th>المنتج</th><th>القسم</th><th>الأساسي</th><th>النهائي</th><th>الحالة</th><th>تحكم</th></tr>
+            </thead>
+            <tbody id="productsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 4. تنبيهات الأسعار -->
+      <div id="tab-alerts" class="tab-panel hidden">
+        <div class="card">
+          <h3 style="margin-top:0;">تنبيهات تغير أسعار أمازون</h3>
+          <table>
+            <thead>
+              <tr><th>المنتج</th><th>الأساسي</th><th>النهائي</th><th>الفرق</th><th>واتساب</th><th>تحكم</th></tr>
+            </thead>
+            <tbody id="alertsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 5. المراسلات والفلترة -->
+      <div id="tab-broadcast" class="tab-panel hidden">
+        <div class="card">
+          <h3 style="margin-top:0;">إرسال رسالة / حملة</h3>
+          <form id="broadcastForm" class="grid-2">
+            <select id="broadcastTarget">
+              <option value="group">الجروب الموحد</option>
+              <option value="all_customers">كل العملاء (خاص)</option>
+              <option value="product_buyers">مشتروا منتج محدد</option>
+              <option value="single">عميل محدد (JID أو رقم)</option>
+            </select>
+            <select id="broadcastProduct"></select>
+            <input id="broadcastRecipient" placeholder="رقم أو JID للعميل (للفردي فقط)" />
+            <div style="grid-column: 1 / -1;">
+              <textarea id="broadcastMessage" placeholder="اكتب نص الرسالة هنا..." required></textarea>
+            </div>
+            <button type="submit">إضافة لقائمة الإرسال (Broadcast Log)</button>
+          </form>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0;">سجل المراسلات</h3>
+          <table>
+            <thead><tr><th>النوع</th><th>الرسالة</th><th>الحالة</th><th>التاريخ</th></tr></thead>
+            <tbody id="broadcastsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 6. الإعدادات والمندوبين -->
+      <div id="tab-settings" class="tab-panel hidden">
+        <div class="card">
+          <h3 style="margin-top:0;">إعدادات النظام</h3>
+          <form id="settingsForm" class="grid-2">
+            <input id="setBrand" placeholder="اسم البراند" />
+            <input id="setGroupJid" placeholder="Group JID" />
+            <input id="setAdminPhone" placeholder="رقم تنبيه المدير (201...)" />
+            <input id="setDelivery" placeholder="مدة التوصيل الافتراضية" />
+            <input id="setThreshold" type="number" step="0.01" placeholder="حد تغير السعر" />
+            <textarea id="setPayInstructions" placeholder="تعليمات الدفع"></textarea>
+            <button type="submit">حفظ الإعدادات</button>
+          </form>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0;">إضافة مندوب توصيل</h3>
+          <form id="courierForm" class="grid-2">
+            <input id="courierName" placeholder="اسم المندوب" required />
+            <input id="courierPhone" placeholder="رقم المندوب" required />
+            <input id="courierZone" placeholder="المنطقة" />
+            <button type="submit">إضافة مندوب</button>
+          </form>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
