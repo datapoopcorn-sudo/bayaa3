@@ -200,6 +200,7 @@
       </button>
       <button class="nav-btn" data-tab="orders">📦 جميع الطلبات</button>
       <button class="nav-btn" data-tab="products">🛍️ المنتجات والأقسام</button>
+      <button class="nav-btn" data-tab="customers">👥 العملاء</button>
       <button class="nav-btn" data-tab="alerts">
         ⚠️ تنبيهات الأسعار <span id="alertsBadge" class="badge">0</span>
       </button>
@@ -234,6 +235,29 @@
           </table>
         </div>
       </div>
+
+      <!-- العملاء -->
+        <div id="tab-customers" class="tab-panel hidden">
+        <div class="card">
+            <div class="card-header">
+            <h3>قائمة العملاء</h3>
+            <div class="filters">
+                <input id="customerSearch" placeholder="بحث بالاسم أو الرقم أو JID..." style="width:240px;" />
+                <select id="customerOrdersFilter" style="width:auto;min-width:150px;">
+                <option value="all">كل العملاء</option>
+                <option value="has_orders">لديهم طلبات</option>
+                <option value="no_orders">بدون طلبات</option>
+                </select>
+            </div>
+            </div>
+            <table>
+            <thead>
+                <tr><th>العميل</th><th>الرقم / JID</th><th>العنوان الافتراضي</th><th>عدد الطلبات</th><th>إجمالي الإنفاق</th><th>تحكم</th></tr>
+            </thead>
+            <tbody id="customersBody"></tbody>
+            </table>
+        </div>
+        </div>
 
       <!-- 2. مراجعة الدفع -->
       <div id="tab-payments" class="tab-panel hidden">
@@ -392,6 +416,7 @@
             <input id="setGroupJid" placeholder="Group JID" />
             <input id="setAdminPhone" placeholder="رقم تنبيه المدير (201...)" />
             <input id="setDelivery" placeholder="مدة التوصيل الافتراضية" />
+            <input id="setVodafoneCash" placeholder="رقم فودافون كاش (مثال: 010...)" />
             <input id="setThreshold" type="number" step="0.01" placeholder="حد تغير السعر" />
             <div style="grid-column:1 / -1;">
               <textarea id="setPayInstructions" placeholder="تعليمات الدفع"></textarea>
@@ -548,6 +573,22 @@
       </form>
     </div>
   </div>
+
+<div id="customerModal" class="modal-backdrop hidden">
+  <div class="modal" style="max-width:720px;">
+    <div class="card-header">
+      <h3 id="customerModalTitle">تفاصيل العميل</h3>
+      <button type="button" id="closeCustomerModalBtn" class="secondary sm">✕</button>
+    </div>
+    <div id="customerMeta" class="preview-box" style="margin-bottom:14px;"></div>
+    <table>
+      <thead>
+        <tr><th>الفاتورة</th><th>المنتج</th><th>الكمية</th><th>الإجمالي</th><th>الحالة</th><th>التاريخ</th></tr>
+      </thead>
+      <tbody id="customerOrdersBody"></tbody>
+    </table>
+  </div>
+</div>
 
   <div id="toast" class="toast hidden"></div>
   <script type="module" src="./app.js"></script>
