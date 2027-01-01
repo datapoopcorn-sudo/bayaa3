@@ -31,6 +31,7 @@ function statusPill(status) {
     active: 'green',
     paused: 'yellow',
     rejected: 'red',
+    out_of_stock: 'red',
   };
   return `<span class="pill ${map[status] || ''}">${status || '-'}</span>`;
 }
@@ -145,7 +146,7 @@ async function loadCouriersAndCategories() {
     .join('');
 }
 
-// Live Price Preview
+// Live Price Preview (إضافة منتج جديد)
 function updatePricePreview() {
   const base = Number(document.getElementById('prodBasePrice').value || 0);
   const type = document.getElementById('prodProfitType').value;
@@ -159,6 +160,21 @@ function updatePricePreview() {
 }
 ['prodBasePrice', 'prodProfitType', 'prodProfitValue'].forEach((id) => {
   document.getElementById(id).addEventListener('input', updatePricePreview);
+});
+
+// Live Price Preview (تعديل منتج)
+function updateEditPricePreview() {
+  const base = Number(document.getElementById('editProdBasePrice').value || 0);
+  const type = document.getElementById('editProdProfitType').value;
+  const val = Number(document.getElementById('editProdProfitValue').value || 0);
+  const profit = type === 'percent' ? (base * val) / 100 : val;
+  document.getElementById('editPricePreview').innerHTML = `
+    <span>السعر النهائي: <strong>${(base + profit).toFixed(2)} EGP</strong></span>
+    <span>الربح للقطعة: <strong>${profit.toFixed(2)} EGP</strong></span>
+  `;
+}
+['editProdBasePrice', 'editProdProfitType', 'editProdProfitValue'].forEach((id) => {
+  document.getElementById(id).addEventListener('input', updateEditPricePreview);
 });
 
 async function loadProducts() {
@@ -193,6 +209,8 @@ function renderProducts() {
         <td><strong>${p.final_price}</strong></td>
         <td>${statusPill(p.status)}</td>
         <td class="actions">
+          <button class="sm secondary" data-edit-prod="${p.id}">تعديل</button>
+          <button class="sm" data-alert-prod="${p.id}">تنبيه</button>
           <button class="sm secondary" data-toggle-prod="${p.id}" data-status="${p.status}">
             ${p.status === 'active' ? 'إيقاف' : 'تفعيل'}
           </button>
@@ -203,6 +221,132 @@ function renderProducts() {
     .join('') || '<tr><td colspan="7">لا توجد منتجات مطابقة</td></tr>';
 }
 document.getElementById('productSearch').addEventListener('input', renderProducts);
+
+// Modals: تعديل المنتج وتنبيه المنتج
+const editProdModal = document.getElementById('editProductModal');
+const alertProdModal = document.getElementById('alertProductModal');
+
+document.getElementById('cancelEditProdBtn').addEventListener('click', () => editProdModal.classList.add('hidden'));
+document.getElementById('cancelAlertProdBtn').addEventListener('click', () => alertProdModal.classList.add('hidden'));
+
+document.getElementById('productsBody').addEventListener('click', async (e) => {
+  const editId = e.target.dataset.editProd;
+  const alertId = e.target.dataset.alertProd;
+  const toggleId = e.target.dataset.toggleProd;
+  const republishId = e.target.dataset.republish;
+
+  if (editId) {
+    const prod = productsCache.find((p) => p.id === editId);
+    if (!prod) return;
+    document.getElementById('editProdId').value = prod.id;
+    document.getElementById('editProdCode').value = prod.code;
+    document.getElementById('editProdCategory').innerHTML = categoriesCache
+      .map((c) => `<option value="${c.id}" ${prod.category_id === c.id ? 'selected' : ''}>${c.name}</option>`)
+      .join('');
+    document.getElementById('editProdTitle').value = prod.title || '';
+    document.getElementById('editProdBasePrice').value = prod.base_price ?? 0;
+    document.getElementById('editProdProfitType').value = prod.profit_type || 'fixed';
+    document.getElementById('editProdProfitValue').value = prod.profit_value ?? 0;
+    document.getElementById('editProdStatus').value = prod.status || 'active';
+    document.getElementById('editProdAmazonUrl').value = prod.amazon_url || '';
+    document.getElementById('editProdImageUrl').value = prod.image_url || '';
+    document.getElementById('editProdAutoPause').checked = Boolean(prod.auto_pause_on_change);
+    updateEditPricePreview();
+    editProdModal.classList.remove('hidden');
+    return;
+  }
+
+  if (alertId) {
+    const prod = productsCache.find((p) => p.id === alertId);
+    if (!prod) return;
+    document.getElementById('alertProdId').value = prod.id;
+    document.getElementById('alertProdTitle').textContent = `${prod.code} - ${prod.title}`;
+    document.getElementById('alertMessageText').value =
+      `🔔 تنبيه بخصوص *${prod.title}* (\`${prod.code}\`)\nالسعر الحالي: *${prod.final_price} EGP*`;
+    alertProdModal.classList.remove('hidden');
+    return;
+  }
+
+  if (toggleId) {
+    const next = e.target.dataset.status === 'active' ? 'paused' : 'active';
+    await supabase.from('products').update({ status: next }).eq('id', toggleId);
+    toast('تم تحديث حالة المنتج');
+    await loadProducts();
+  }
+  if (republishId) {
+    await supabase.from('products').update({ status: 'active', last_published_at: null }).eq('id', republishId);
+    toast('تمت جدولة إعادة النشر في الجروب');
+    await loadProducts();
+  }
+});
+
+document.getElementById('editProductForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('editProdId').value;
+  const { error } = await supabase.from('products').update({
+    category_id: document.getElementById('editProdCategory').value || null,
+    title: document.getElementById('editProdTitle').value.trim(),
+    base_price: Number(document.getElementById('editProdBasePrice').value),
+    profit_type: document.getElementById('editProdProfitType').value,
+    profit_value: Number(document.getElementById('editProdProfitValue').value),
+    status: document.getElementById('editProdStatus').value,
+    amazon_url: document.getElementById('editProdAmazonUrl').value.trim() || null,
+    image_url: document.getElementById('editProdImageUrl').value.trim() || null,
+    auto_pause_on_change: document.getElementById('editProdAutoPause').checked,
+  }).eq('id', id);
+  if (error) return toast('فشل التعديل: ' + error.message);
+  editProdModal.classList.add('hidden');
+  toast('تم تحديث المنتج بنجاح');
+  await loadProducts();
+});
+
+document.getElementById('alertProductForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const productId = document.getElementById('alertProdId').value;
+  const targetType = document.getElementById('alertTargetType').value;
+  const delayMin = Math.max(3, Number(document.getElementById('alertDelayMin').value || 8));
+  const delayMax = Math.max(delayMin, Number(document.getElementById('alertDelayMax').value || 18));
+  const batchSize = Math.max(1, Number(document.getElementById('alertBatchSize').value || 15));
+  const batchPause = Math.max(10, Number(document.getElementById('alertBatchPause').value || 90));
+  const messageText = document.getElementById('alertMessageText').value.trim();
+
+  const { error } = await supabase.from('broadcast_logs').insert({
+    target_type: targetType,
+    product_id: productId,
+    target_filter: {
+      delay_min_sec: delayMin,
+      delay_max_sec: delayMax,
+      batch_size: batchSize,
+      batch_pause_sec: batchPause,
+    },
+    message_text: messageText,
+    status: 'pending',
+  });
+  if (error) return toast('فشل جدولة التنبيه: ' + error.message);
+  alertProdModal.classList.add('hidden');
+  toast('تمت جدولة التنبيه بالإعدادات الآمنة');
+  await loadBroadcasts();
+});
+
+// Payments & Proof Images
+async function resolveProofUrl(pay) {
+  let raw = (pay.screenshot_path || pay.screenshot_url || '').trim();
+  if (!raw) return { url: null, reason: 'لا يوجد مسار صورة' };
+  if (/^https?:\/\//i.test(raw)) return { url: raw, reason: null };
+
+  // تنظيف بادئات شائعة لو وُجدت
+  raw = raw.replace(/^payment-proofs\//, '').replace(/^\/+/, '');
+
+  const { data, error } = await supabase.storage
+    .from('payment-proofs')
+    .createSignedUrl(raw, 300);
+
+  if (error || !data?.signedUrl) {
+    console.warn('Signed URL failed for', raw, error?.message);
+    return { url: null, reason: error?.message || 'تعذر توليد رابط الإيصال' };
+  }
+  return { url: data.signedUrl, reason: null };
+}
 
 async function loadPayments() {
   const { data, error } = await supabase
@@ -228,20 +372,10 @@ async function renderPayments() {
 
   const html = await Promise.all(
     rows.map(async (pay) => {
-      let imgTag = '-';
-      const path = pay.screenshot_path || pay.screenshot_url;
-      if (path) {
-        if (/^https?:\/\//i.test(path)) {
-          imgTag = `<img class="proof-img" data-lightbox="${path}" src="${path}" alt="proof" />`;
-        } else {
-          const { data: signed } = await supabase.storage
-            .from('payment-proofs')
-            .createSignedUrl(path, 300);
-          if (signed?.signedUrl) {
-            imgTag = `<img class="proof-img" data-lightbox="${signed.signedUrl}" src="${signed.signedUrl}" alt="proof" />`;
-          }
-        }
-      }
+      const proof = await resolveProofUrl(pay);
+      const imgTag = proof.url
+        ? `<img class="proof-img" data-lightbox="${proof.url}" src="${proof.url}" alt="proof" />`
+        : `<small style="color:var(--warn)">${proof.reason}</small>`;
 
       const courierOptions =
         '<option value="">اختر مندوب</option>' +
@@ -273,6 +407,7 @@ async function renderPayments() {
 }
 document.getElementById('paymentFilter').addEventListener('change', renderPayments);
 
+// Orders
 async function loadOrders() {
   const { data, error } = await supabase
     .from('orders')
@@ -331,6 +466,7 @@ document.getElementById('ordersBody').addEventListener('change', async (e) => {
   await loadOrders();
 });
 
+// Price Alerts
 async function loadAlerts() {
   const { data } = await supabase
     .from('price_alerts')
@@ -358,6 +494,7 @@ async function loadAlerts() {
     .join('') || '<tr><td colspan="6">لا توجد تنبيهات أسعار</td></tr>';
 }
 
+// Broadcasts
 async function loadBroadcasts() {
   const { data } = await supabase
     .from('broadcast_logs')
@@ -370,6 +507,7 @@ async function loadBroadcasts() {
     .join('') || '<tr><td colspan="4">لا توجد مراسلات سابقة</td></tr>';
 }
 
+// Settings
 async function loadSettings() {
   const { data } = await supabase.from('settings').select('*').eq('id', 1).maybeSingle();
   if (!data) return;
@@ -381,7 +519,7 @@ async function loadSettings() {
   document.getElementById('setPayInstructions').value = data.payment_instructions || '';
 }
 
-// Global Click Handlers (Lightbox / Approve / Reject / Products / Alerts)
+// Lightbox
 document.addEventListener('click', (e) => {
   const imgUrl = e.target.dataset?.lightbox;
   if (imgUrl) {
@@ -396,6 +534,7 @@ document.getElementById('closeLightboxBtn').addEventListener('click', () => {
 
 document.getElementById('refreshBtn').addEventListener('click', loadAll);
 
+// Category & Product Create
 document.getElementById('categoryForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const { error } = await supabase.from('categories').insert({
@@ -428,22 +567,6 @@ document.getElementById('productForm').addEventListener('submit', async (e) => {
   updatePricePreview();
   toast('تم حفظ المنتج وسيتم نشره تلقائياً إن كان active');
   await loadProducts();
-});
-
-document.getElementById('productsBody').addEventListener('click', async (e) => {
-  const toggleId = e.target.dataset.toggleProd;
-  const republishId = e.target.dataset.republish;
-  if (toggleId) {
-    const next = e.target.dataset.status === 'active' ? 'paused' : 'active';
-    await supabase.from('products').update({ status: next }).eq('id', toggleId);
-    toast('تم تحديث حالة المنتج');
-    await loadProducts();
-  }
-  if (republishId) {
-    await supabase.from('products').update({ status: 'active', last_published_at: null }).eq('id', republishId);
-    toast('تمت جدولة إعادة النشر في الجروب');
-    await loadProducts();
-  }
 });
 
 // Approve / Reject Modal
