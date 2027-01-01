@@ -443,6 +443,112 @@
     </div>
   </div>
 
+  <!-- Modal تعديل منتج -->
+  <div id="editProductModal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width:600px;">
+      <h3 style="margin-top:0;">تعديل المنتج</h3>
+      <form id="editProductForm" class="grid-2">
+        <input type="hidden" id="editProdId" />
+        <div>
+          <label>الكود</label>
+          <input id="editProdCode" disabled />
+        </div>
+        <div>
+          <label>القسم</label>
+          <select id="editProdCategory"></select>
+        </div>
+        <div style="grid-column:1 / -1;">
+          <label>اسم المنتج</label>
+          <input id="editProdTitle" required />
+        </div>
+        <div>
+          <label>السعر الأساسي</label>
+          <input id="editProdBasePrice" type="number" step="0.01" required />
+        </div>
+        <div>
+          <label>نوع الربح</label>
+          <select id="editProdProfitType">
+            <option value="fixed">ربح ثابت (EGP)</option>
+            <option value="percent">نسبة مئوية (%)</option>
+          </select>
+        </div>
+        <div>
+          <label>قيمة الربح</label>
+          <input id="editProdProfitValue" type="number" step="0.01" required />
+        </div>
+        <div>
+          <label>الحالة</label>
+          <select id="editProdStatus">
+            <option value="active">active</option>
+            <option value="paused">paused</option>
+            <option value="out_of_stock">out_of_stock</option>
+          </select>
+        </div>
+        <div>
+          <label>رابط أمازون</label>
+          <input id="editProdAmazonUrl" />
+        </div>
+        <div>
+          <label>رابط الصورة</label>
+          <input id="editProdImageUrl" />
+        </div>
+        <div style="grid-column:1 / -1;">
+          <label style="display:flex;gap:8px;align-items:center;cursor:pointer;">
+            <input type="checkbox" id="editProdAutoPause" style="width:auto;" />
+            إيقاف المنتج تلقائياً عند تغير السعر (auto_pause_on_change)
+          </label>
+        </div>
+        <div id="editPricePreview" class="preview-box" style="grid-column:1 / -1;"></div>
+        <div class="filters" style="grid-column:1 / -1;justify-content:flex-end;">
+          <button type="button" id="cancelEditProdBtn" class="secondary">إلغاء</button>
+          <button type="submit">حفظ التعديلات</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal تنبيه منتج مع Anti-Ban Delay -->
+  <div id="alertProductModal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width:560px;">
+      <h3 style="margin-top:0;">إرسال تنبيه للمنتج: <span id="alertProdTitle" style="color:var(--accent-2);"></span></h3>
+      <form id="alertProductForm" class="grid-2">
+        <input type="hidden" id="alertProdId" />
+        <div style="grid-column:1 / -1;">
+          <label>الجمهور المستهدف</label>
+          <select id="alertTargetType">
+            <option value="product_buyers">مشتروا هذا المنتج فقط (خاص)</option>
+            <option value="all_customers">كل العملاء في الخاص</option>
+            <option value="group">الجروب الموحد فقط</option>
+          </select>
+        </div>
+        <div>
+          <label>أقل تأخير بين الرسائل (ثانية)</label>
+          <input id="alertDelayMin" type="number" min="3" value="8" required />
+        </div>
+        <div>
+          <label>أقصى تأخير بين الرسائل (ثانية)</label>
+          <input id="alertDelayMax" type="number" min="5" value="18" required />
+        </div>
+        <div>
+          <label>حجم الدفعة (Batch Size)</label>
+          <input id="alertBatchSize" type="number" min="1" value="15" required />
+        </div>
+        <div>
+          <label>راحة بعد كل دفعة (ثانية)</label>
+          <input id="alertBatchPause" type="number" min="10" value="90" required />
+        </div>
+        <div style="grid-column:1 / -1;">
+          <label>نص التنبيه</label>
+          <textarea id="alertMessageText" required></textarea>
+        </div>
+        <div class="filters" style="grid-column:1 / -1;justify-content:flex-end;">
+          <button type="button" id="cancelAlertProdBtn" class="secondary">إلغاء</button>
+          <button type="submit">جدولة الإرسال الآمن</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
   <script type="module" src="./app.js"></script>
 </body>
