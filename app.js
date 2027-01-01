@@ -1,684 +1,555 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-
-const SUPABASE_URL = 'https://saoexdvoziihgyrnacts.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNhb2V4ZHZvemlpaGd5cm5hY3RzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTczMzgwMTEsImV4cCI6MjExMjkxNDAxMX0.NlvACA0rbVV4Z50MGPqL2byxVQZhYwxeH6vLQ4RwjKM';
-
-const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-
-let couriersCache = [];
-let categoriesCache = [];
-let productsCache = [];
-let paymentsCache = [];
-let ordersCache = [];
-let pendingReject = null;
-
-function toast(msg) {
-  const el = document.getElementById('toast');
-  el.textContent = msg;
-  el.classList.remove('hidden');
-  clearTimeout(toast._t);
-  toast._t = setTimeout(() => el.classList.add('hidden'), 3200);
-}
-
-function statusPill(status) {
-  const map = {
-    pending: 'yellow',
-    pending_payment: 'yellow',
-    under_review: 'blue',
-    approved: 'green',
-    assigned_courier: 'blue',
-    delivered: 'green',
-    active: 'green',
-    paused: 'yellow',
-    rejected: 'red',
-    out_of_stock: 'red',
-  };
-  return `<span class="pill ${map[status] || ''}">${status || '-'}</span>`;
-}
-
-// Drawer (Mobile)
-const sidebar = document.getElementById('sidebar');
-const overlay = document.getElementById('drawerOverlay');
-const toggleDrawer = (open) => {
-  sidebar.classList.toggle('open', open);
-  overlay.classList.toggle('hidden', !open);
-};
-document.getElementById('openDrawerBtn').addEventListener('click', () => toggleDrawer(true));
-document.getElementById('closeDrawerBtn').addEventListener('click', () => toggleDrawer(false));
-overlay.addEventListener('click', () => toggleDrawer(false));
-
-// Auth
-const loginView = document.getElementById('loginView');
-const appView = document.getElementById('appView');
-
-async function syncAuth() {
-  const { data: { session } } = await supabase.auth.getSession();
-  if (session) {
-    loginView.classList.add('hidden');
-    appView.classList.remove('hidden');
-    await loadAll();
-  } else {
-    appView.classList.add('hidden');
-    loginView.classList.remove('hidden');
-  }
-}
-
-document.getElementById('loginForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const email = document.getElementById('emailInput').value.trim();
-  const password = document.getElementById('passwordInput').value;
-  const { error } = await supabase.auth.signInWithPassword({ email, password });
-  if (error) return toast('فشل الدخول: ' + error.message);
-  await syncAuth();
-});
-
-document.getElementById('logoutBtn').addEventListener('click', async () => {
-  await supabase.auth.signOut();
-  await syncAuth();
-});
-
-// Tabs
-const titles = {
-  stats: 'الإحصائيات',
-  payments: 'مراجعة الدفع',
-  orders: 'جميع الطلبات',
-  products: 'المنتجات والأقسام',
-  alerts: 'تنبيهات الأسعار',
-  broadcast: 'المراسلات والفلترة',
-  settings: 'الإعدادات والمندوبين',
-};
-
-document.querySelectorAll('.nav-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.remove('active'));
-    btn.classList.add('active');
-    const tab = btn.dataset.tab;
-    document.getElementById('pageTitle').textContent = titles[tab] || '';
-    document.querySelectorAll('.tab-panel').forEach((p) => p.classList.add('hidden'));
-    document.getElementById(`tab-${tab}`).classList.remove('hidden');
-    toggleDrawer(false);
-  });
-});
-
-async function loadAll() {
-  await Promise.allSettled([
-    loadStats(),
-    loadCouriersAndCategories(),
-    loadProducts(),
-    loadPayments(),
-    loadOrders(),
-    loadAlerts(),
-    loadBroadcasts(),
-    loadSettings(),
-  ]);
-}
-
-async function loadStats() {
-  const { data: stats, error } = await supabase.from('v_dashboard_stats').select('*').maybeSingle();
-  if (error) console.error('v_dashboard_stats error:', error);
-
-  const cards = [
-    ['إجمالي الطلبات', stats?.total_orders ?? 0],
-    ['بانتظار المراجعة', stats?.pending_review_orders ?? 0],
-    ['المبيعات المؤكدة', `${Number(stats?.confirmed_revenue ?? 0).toFixed(2)} EGP`],
-    ['الربح التقديري', `${Number(stats?.estimated_profit ?? 0).toFixed(2)} EGP`],
-  ];
-  document.getElementById('statsCards').innerHTML = cards
-    .map(([l, v]) => `<div class="card" style="margin:0;"><div class="stat-label">${l}</div><div class="stat-val">${v}</div></div>`)
-    .join('');
-
-  const { data: top } = await supabase.from('v_top_products').select('*').limit(10);
-  document.getElementById('topProductsBody').innerHTML = (top || [])
-    .map((r) => `<tr><td><code>${r.code}</code></td><td>${r.title}</td><td>${r.orders_count}</td><td>${r.total_sales}</td><td>${r.total_profit}</td></tr>`)
-    .join('') || '<tr><td colspan="5">لا توجد مبيعات مسجلة بعد</td></tr>';
-}
-
-async function loadCouriersAndCategories() {
-  const [{ data: couriers }, { data: cats }] = await Promise.all([
-    supabase.from('couriers').select('*').eq('is_active', true),
-    supabase.from('categories').select('*').order('sort_order'),
-  ]);
-  couriersCache = couriers || [];
-  categoriesCache = cats || [];
-
-  document.getElementById('prodCategory').innerHTML = categoriesCache
-    .map((c) => `<option value="${c.id}">${c.name}</option>`)
-    .join('');
-}
-
-// Live Price Preview (إضافة منتج جديد)
-function updatePricePreview() {
-  const base = Number(document.getElementById('prodBasePrice').value || 0);
-  const type = document.getElementById('prodProfitType').value;
-  const val = Number(document.getElementById('prodProfitValue').value || 0);
-  const profit = type === 'percent' ? (base * val) / 100 : val;
-  const finalPrice = base + profit;
-  document.getElementById('pricePreview').innerHTML = `
-    <span>السعر النهائي المتوقع: <strong>${finalPrice.toFixed(2)} EGP</strong></span>
-    <span>صافي الربح للقطعة: <strong>${profit.toFixed(2)} EGP</strong></span>
-  `;
-}
-['prodBasePrice', 'prodProfitType', 'prodProfitValue'].forEach((id) => {
-  document.getElementById(id).addEventListener('input', updatePricePreview);
-});
-
-// Live Price Preview (تعديل منتج)
-function updateEditPricePreview() {
-  const base = Number(document.getElementById('editProdBasePrice').value || 0);
-  const type = document.getElementById('editProdProfitType').value;
-  const val = Number(document.getElementById('editProdProfitValue').value || 0);
-  const profit = type === 'percent' ? (base * val) / 100 : val;
-  document.getElementById('editPricePreview').innerHTML = `
-    <span>السعر النهائي: <strong>${(base + profit).toFixed(2)} EGP</strong></span>
-    <span>الربح للقطعة: <strong>${profit.toFixed(2)} EGP</strong></span>
-  `;
-}
-['editProdBasePrice', 'editProdProfitType', 'editProdProfitValue'].forEach((id) => {
-  document.getElementById(id).addEventListener('input', updateEditPricePreview);
-});
-
-async function loadProducts() {
-  const { data, error } = await supabase
-    .from('products')
-    .select('*, categories(name)')
-    .order('created_at', { ascending: false });
-  if (error) {
-    console.error('loadProducts error:', error);
-    return;
-  }
-  productsCache = data || [];
-  renderProducts();
-
-  document.getElementById('broadcastProduct').innerHTML =
-    '<option value="">اختر منتج (للفلاتر)</option>' +
-    productsCache.map((p) => `<option value="${p.id}">${p.code} - ${p.title}</option>`).join('');
-}
-
-function renderProducts() {
-  const q = document.getElementById('productSearch').value.trim().toLowerCase();
-  const list = productsCache.filter((p) =>
-    !q || p.code.toLowerCase().includes(q) || (p.title || '').toLowerCase().includes(q)
-  );
-  document.getElementById('productsBody').innerHTML = list
-    .map((p) => `
-      <tr>
-        <td><code>${p.code}</code></td>
-        <td>${p.title}</td>
-        <td>${p.categories?.name || '-'}</td>
-        <td>${p.base_price}</td>
-        <td><strong>${p.final_price}</strong></td>
-        <td>${statusPill(p.status)}</td>
-        <td class="actions">
-          <button class="sm secondary" data-edit-prod="${p.id}">تعديل</button>
-          <button class="sm" data-alert-prod="${p.id}">تنبيه</button>
-          <button class="sm secondary" data-toggle-prod="${p.id}" data-status="${p.status}">
-            ${p.status === 'active' ? 'إيقاف' : 'تفعيل'}
-          </button>
-          <button class="sm warn" data-republish="${p.id}">إعادة نشر</button>
-        </td>
-      </tr>
-    `)
-    .join('') || '<tr><td colspan="7">لا توجد منتجات مطابقة</td></tr>';
-}
-document.getElementById('productSearch').addEventListener('input', renderProducts);
-
-// Modals: تعديل المنتج وتنبيه المنتج
-const editProdModal = document.getElementById('editProductModal');
-const alertProdModal = document.getElementById('alertProductModal');
-
-document.getElementById('cancelEditProdBtn').addEventListener('click', () => editProdModal.classList.add('hidden'));
-document.getElementById('cancelAlertProdBtn').addEventListener('click', () => alertProdModal.classList.add('hidden'));
-
-document.getElementById('productsBody').addEventListener('click', async (e) => {
-  const editId = e.target.dataset.editProd;
-  const alertId = e.target.dataset.alertProd;
-  const toggleId = e.target.dataset.toggleProd;
-  const republishId = e.target.dataset.republish;
-
-  if (editId) {
-    const prod = productsCache.find((p) => p.id === editId);
-    if (!prod) return;
-    document.getElementById('editProdId').value = prod.id;
-    document.getElementById('editProdCode').value = prod.code;
-    document.getElementById('editProdCategory').innerHTML = categoriesCache
-      .map((c) => `<option value="${c.id}" ${prod.category_id === c.id ? 'selected' : ''}>${c.name}</option>`)
-      .join('');
-    document.getElementById('editProdTitle').value = prod.title || '';
-    document.getElementById('editProdBasePrice').value = prod.base_price ?? 0;
-    document.getElementById('editProdProfitType').value = prod.profit_type || 'fixed';
-    document.getElementById('editProdProfitValue').value = prod.profit_value ?? 0;
-    document.getElementById('editProdStatus').value = prod.status || 'active';
-    document.getElementById('editProdAmazonUrl').value = prod.amazon_url || '';
-    document.getElementById('editProdImageUrl').value = prod.image_url || '';
-    document.getElementById('editProdAutoPause').checked = Boolean(prod.auto_pause_on_change);
-    updateEditPricePreview();
-    editProdModal.classList.remove('hidden');
-    return;
-  }
-
-  if (alertId) {
-    const prod = productsCache.find((p) => p.id === alertId);
-    if (!prod) return;
-    document.getElementById('alertProdId').value = prod.id;
-    document.getElementById('alertProdTitle').textContent = `${prod.code} - ${prod.title}`;
-    document.getElementById('alertMessageText').value =
-      `🔔 تنبيه بخصوص *${prod.title}* (\`${prod.code}\`)\nالسعر الحالي: *${prod.final_price} EGP*`;
-    alertProdModal.classList.remove('hidden');
-    return;
-  }
-
-  if (toggleId) {
-    const next = e.target.dataset.status === 'active' ? 'paused' : 'active';
-    await supabase.from('products').update({ status: next }).eq('id', toggleId);
-    toast('تم تحديث حالة المنتج');
-    await loadProducts();
-  }
-  if (republishId) {
-    await supabase.from('products').update({ status: 'active', last_published_at: null }).eq('id', republishId);
-    toast('تمت جدولة إعادة النشر في الجروب');
-    await loadProducts();
-  }
-});
-
-document.getElementById('editProductForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const id = document.getElementById('editProdId').value;
-  const { error } = await supabase.from('products').update({
-    category_id: document.getElementById('editProdCategory').value || null,
-    title: document.getElementById('editProdTitle').value.trim(),
-    base_price: Number(document.getElementById('editProdBasePrice').value),
-    profit_type: document.getElementById('editProdProfitType').value,
-    profit_value: Number(document.getElementById('editProdProfitValue').value),
-    status: document.getElementById('editProdStatus').value,
-    amazon_url: document.getElementById('editProdAmazonUrl').value.trim() || null,
-    image_url: document.getElementById('editProdImageUrl').value.trim() || null,
-    auto_pause_on_change: document.getElementById('editProdAutoPause').checked,
-  }).eq('id', id);
-  if (error) return toast('فشل التعديل: ' + error.message);
-  editProdModal.classList.add('hidden');
-  toast('تم تحديث المنتج بنجاح');
-  await loadProducts();
-});
-
-document.getElementById('alertProductForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const productId = document.getElementById('alertProdId').value;
-  const targetType = document.getElementById('alertTargetType').value;
-  const delayMin = Math.max(3, Number(document.getElementById('alertDelayMin').value || 8));
-  const delayMax = Math.max(delayMin, Number(document.getElementById('alertDelayMax').value || 18));
-  const batchSize = Math.max(1, Number(document.getElementById('alertBatchSize').value || 15));
-  const batchPause = Math.max(10, Number(document.getElementById('alertBatchPause').value || 90));
-  const messageText = document.getElementById('alertMessageText').value.trim();
-
-  const { error } = await supabase.from('broadcast_logs').insert({
-    target_type: targetType,
-    product_id: productId,
-    target_filter: {
-      delay_min_sec: delayMin,
-      delay_max_sec: delayMax,
-      batch_size: batchSize,
-      batch_pause_sec: batchPause,
-    },
-    message_text: messageText,
-    status: 'pending',
-  });
-  if (error) return toast('فشل جدولة التنبيه: ' + error.message);
-  alertProdModal.classList.add('hidden');
-  toast('تمت جدولة التنبيه بالإعدادات الآمنة');
-  await loadBroadcasts();
-});
-
-// Payments & Proof Images
-async function resolveProofUrl(pay) {
-  let raw = (pay.screenshot_path || pay.screenshot_url || '').trim();
-  if (!raw) return { url: null, reason: 'لا يوجد مسار صورة' };
-  if (/^https?:\/\//i.test(raw)) return { url: raw, reason: null };
-
-  // تنظيف بادئات شائعة لو وُجدت
-  raw = raw.replace(/^payment-proofs\//, '').replace(/^\/+/, '');
-
-  const { data, error } = await supabase.storage
-    .from('payment-proofs')
-    .createSignedUrl(raw, 300);
-
-  if (error || !data?.signedUrl) {
-    console.warn('Signed URL failed for', raw, error?.message);
-    return { url: null, reason: error?.message || 'تعذر توليد رابط الإيصال' };
-  }
-  return { url: data.signedUrl, reason: null };
-}
-
-async function loadPayments() {
-  const { data, error } = await supabase
-    .from('payments')
-    .select('*, orders(id, order_number, customer_name, customer_phone, total_amount, courier_id, products(title, code))')
-    .order('created_at', { ascending: false });
-
-  if (error) {
-    console.error('loadPayments error:', error);
-    toast('خطأ في جلب المدفوعات: ' + error.message);
-    return;
-  }
-
-  paymentsCache = data || [];
-  const pendingCount = paymentsCache.filter((r) => r.status === 'pending').length;
-  document.getElementById('pendingPaymentsBadge').textContent = pendingCount;
-  await renderPayments();
-}
-
-async function renderPayments() {
-  const filter = document.getElementById('paymentFilter').value;
-  const rows = filter === 'all' ? paymentsCache : paymentsCache.filter((r) => r.status === filter);
-
-  const html = await Promise.all(
-    rows.map(async (pay) => {
-      const proof = await resolveProofUrl(pay);
-      const imgTag = proof.url
-        ? `<img class="proof-img" data-lightbox="${proof.url}" src="${proof.url}" alt="proof" />`
-        : `<small style="color:var(--warn)">${proof.reason}</small>`;
-
-      const courierOptions =
-        '<option value="">اختر مندوب</option>' +
-        couriersCache
-          .map((c) => `<option value="${c.id}" ${pay.orders?.courier_id === c.id ? 'selected' : ''}>${c.name} (${c.phone})</option>`)
-          .join('');
-
-      const actions = pay.status === 'pending'
-        ? `<button class="sm" data-approve="${pay.id}" data-order="${pay.orders?.id}">موافقة</button>
-           <button class="sm danger" data-reject="${pay.id}" data-order="${pay.orders?.id}">رفض</button>`
-        : `<small style="color:var(--muted)">${pay.reject_reason || 'تمت المراجعة'}</small>`;
-
-      return `
-        <tr>
-          <td><code>${pay.orders?.order_number || ''}</code></td>
-          <td>${pay.orders?.customer_name || ''}<br><small>${pay.orders?.customer_phone || ''}</small></td>
-          <td>${pay.orders?.products?.title || ''}</td>
-          <td><strong>${pay.claimed_amount}</strong></td>
-          <td>${imgTag}</td>
-          <td>${statusPill(pay.status)}</td>
-          <td><select id="courier-${pay.orders?.id}">${courierOptions}</select></td>
-          <td class="actions">${actions}</td>
-        </tr>
-      `;
-    })
-  );
-
-  document.getElementById('paymentsBody').innerHTML = html.join('') || '<tr><td colspan="8">لا توجد مدفوعات في هذا التصنيف</td></tr>';
-}
-document.getElementById('paymentFilter').addEventListener('change', renderPayments);
-
-// Orders
-async function loadOrders() {
-  const { data, error } = await supabase
-    .from('orders')
-    .select('*, products(title, code), couriers(name, phone)')
-    .order('created_at', { ascending: false })
-    .limit(100);
-  if (error) {
-    console.error('loadOrders error:', error);
-    return;
-  }
-  ordersCache = data || [];
-  renderOrders();
-}
-
-function renderOrders() {
-  const q = document.getElementById('orderSearch').value.trim().toLowerCase();
-  const st = document.getElementById('orderStatusFilter').value;
-  const rows = ordersCache.filter((o) => {
-    const matchSt = st === 'all' || o.status === st;
-    const matchQ = !q ||
-      (o.order_number || '').toLowerCase().includes(q) ||
-      (o.customer_name || '').toLowerCase().includes(q) ||
-      (o.customer_phone || '').toLowerCase().includes(q);
-    return matchSt && matchQ;
-  });
-
-  document.getElementById('ordersBody').innerHTML = rows
-    .map((o) => `
-      <tr>
-        <td><code>${o.order_number}</code></td>
-        <td>${o.customer_name || '-'}<br><small>${o.customer_phone || ''}</small></td>
-        <td>${o.products?.title || '-'}</td>
-        <td>${o.qty}</td>
-        <td><strong>${o.total_amount}</strong></td>
-        <td>${statusPill(o.status)}</td>
-        <td>${o.couriers ? `${o.couriers.name}` : '-'}</td>
-        <td>
-          <select class="sm" data-order-status="${o.id}" style="width:auto;padding:5px 8px;font-size:12px;">
-            ${['pending_payment','under_review','approved','assigned_courier','delivered','rejected']
-              .map((s) => `<option value="${s}" ${o.status === s ? 'selected' : ''}>${s}</option>`).join('')}
-          </select>
-        </td>
-      </tr>
-    `)
-    .join('') || '<tr><td colspan="8">لا توجد طلبات مطابقة</td></tr>';
-}
-document.getElementById('orderSearch').addEventListener('input', renderOrders);
-document.getElementById('orderStatusFilter').addEventListener('change', renderOrders);
-
-document.getElementById('ordersBody').addEventListener('change', async (e) => {
-  const orderId = e.target.dataset.orderStatus;
-  if (!orderId) return;
-  const { error } = await supabase.from('orders').update({ status: e.target.value }).eq('id', orderId);
-  if (error) return toast(error.message);
-  toast('تم تحديث حالة الطلب');
-  await loadOrders();
-});
-
-// Price Alerts
-async function loadAlerts() {
-  const { data } = await supabase
-    .from('price_alerts')
-    .select('*, products(id, code, title, status)')
-    .order('created_at', { ascending: false })
-    .limit(40);
-
-  const rows = data || [];
-  document.getElementById('alertsBadge').textContent = rows.filter((r) => !r.is_read_dashboard).length;
-
-  document.getElementById('alertsBody').innerHTML = rows
-    .map((a) => `
-      <tr>
-        <td>${a.products?.title || ''} (<code>${a.products?.code || ''}</code>)</td>
-        <td>${a.old_base_price} ← ${a.new_base_price}</td>
-        <td>${a.old_final_price} ← ${a.new_final_price}</td>
-        <td>${a.diff_amount}</td>
-        <td>${a.whatsapp_sent ? '✅' : '⏳'}</td>
-        <td class="actions">
-          ${a.is_read_dashboard ? 'مقروء' : `<button class="sm secondary" data-read-alert="${a.id}">تحديد كمقروء</button>`}
-          ${a.products?.status === 'paused' ? `<button class="sm" data-activate-prod="${a.products.id}">تفعيل المنتج</button>` : ''}
-        </td>
-      </tr>
-    `)
-    .join('') || '<tr><td colspan="6">لا توجد تنبيهات أسعار</td></tr>';
-}
-
-// Broadcasts
-async function loadBroadcasts() {
-  const { data } = await supabase
-    .from('broadcast_logs')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(20);
-
-  document.getElementById('broadcastsBody').innerHTML = (data || [])
-    .map((b) => `<tr><td>${b.target_type}</td><td>${b.message_text}</td><td>${statusPill(b.status)}</td><td>${new Date(b.created_at).toLocaleString('ar-EG')}</td></tr>`)
-    .join('') || '<tr><td colspan="4">لا توجد مراسلات سابقة</td></tr>';
-}
-
-// Settings
-async function loadSettings() {
-  const { data } = await supabase.from('settings').select('*').eq('id', 1).maybeSingle();
-  if (!data) return;
-  document.getElementById('setBrand').value = data.brand_name || '';
-  document.getElementById('setGroupJid').value = data.group_jid || '';
-  document.getElementById('setAdminPhone').value = data.admin_alert_phone || '';
-  document.getElementById('setDelivery').value = data.default_delivery_window || '';
-  document.getElementById('setThreshold').value = data.price_change_threshold ?? 0;
-  document.getElementById('setPayInstructions').value = data.payment_instructions || '';
-}
-
-// Lightbox
-document.addEventListener('click', (e) => {
-  const imgUrl = e.target.dataset?.lightbox;
-  if (imgUrl) {
-    document.getElementById('lightboxImg').src = imgUrl;
-    document.getElementById('lightboxDownload').href = imgUrl;
-    document.getElementById('lightboxModal').classList.remove('hidden');
-  }
-});
-document.getElementById('closeLightboxBtn').addEventListener('click', () => {
-  document.getElementById('lightboxModal').classList.add('hidden');
-});
-
-document.getElementById('refreshBtn').addEventListener('click', loadAll);
-
-// Category & Product Create
-document.getElementById('categoryForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const { error } = await supabase.from('categories').insert({
-    name: document.getElementById('catName').value.trim(),
-    slug: document.getElementById('catSlug').value.trim(),
-  });
-  if (error) return toast(error.message);
-  e.target.reset();
-  toast('تمت إضافة القسم');
-  await loadCouriersAndCategories();
-});
-
-document.getElementById('productForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const payload = {
-    code: document.getElementById('prodCode').value.trim().toUpperCase(),
-    category_id: document.getElementById('prodCategory').value || null,
-    title: document.getElementById('prodTitle').value.trim(),
-    amazon_url: document.getElementById('prodAmazonUrl').value.trim() || null,
-    image_url: document.getElementById('prodImageUrl').value.trim() || null,
-    base_price: Number(document.getElementById('prodBasePrice').value),
-    profit_type: document.getElementById('prodProfitType').value,
-    profit_value: Number(document.getElementById('prodProfitValue').value),
-    status: document.getElementById('prodStatus').value,
-    last_published_at: null,
-  };
-  const { error } = await supabase.from('products').upsert(payload, { onConflict: 'code' });
-  if (error) return toast(error.message);
-  e.target.reset();
-  updatePricePreview();
-  toast('تم حفظ المنتج وسيتم نشره تلقائياً إن كان active');
-  await loadProducts();
-});
-
-// Approve / Reject Modal
-const rejectModal = document.getElementById('rejectModal');
-const rejectPreset = document.getElementById('rejectPreset');
-const rejectReasonInput = document.getElementById('rejectReasonInput');
-
-rejectPreset.addEventListener('change', () => {
-  if (rejectPreset.value) rejectReasonInput.value = rejectPreset.value;
-});
-document.getElementById('cancelRejectBtn').addEventListener('click', () => {
-  pendingReject = null;
-  rejectModal.classList.add('hidden');
-});
-
-document.getElementById('paymentsBody').addEventListener('click', async (e) => {
-  const approveId = e.target.dataset.approve;
-  const rejectId = e.target.dataset.reject;
-  const orderId = e.target.dataset.order;
-
-  if (approveId) {
-    const courierId = document.getElementById(`courier-${orderId}`)?.value || null;
-    if (courierId) {
-      await supabase.from('orders').update({ courier_id: courierId }).eq('id', orderId);
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>بياع — لوحة التحكم الاحترافية</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --panel: #131c31;
+      --panel-2: #0e172a;
+      --panel-3: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #22c55e;
+      --accent-2: #38bdf8;
+      --danger: #ef4444;
+      --warn: #f59e0b;
+      --border: #26334d;
+      --radius: 14px;
     }
-    await supabase
-      .from('payments')
-      .update({ status: 'approved', reviewed_at: new Date().toISOString(), customer_notified: false })
-      .eq('id', approveId);
-    toast('تمت الموافقة وسيتم إشعار العميل بالمندوب');
-    await Promise.allSettled([loadPayments(), loadOrders(), loadStats()]);
-  }
+    * { box-sizing: border-box; font-family: 'Cairo', sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); }
+    .hidden { display: none !important; }
 
-  if (rejectId) {
-    pendingReject = { rejectId };
-    rejectReasonInput.value = rejectPreset.value;
-    rejectModal.classList.remove('hidden');
-  }
-});
+    /* Login */
+    .login-wrap {
+      min-height: 100vh; display: grid; place-items: center; padding: 20px;
+      background: radial-gradient(circle at top, #172554 0%, #0b1120 60%);
+    }
+    .login-card {
+      width: 100%; max-width: 410px; background: var(--panel);
+      border: 1px solid var(--border); border-radius: 18px; padding: 30px;
+      box-shadow: 0 20px 50px rgba(0,0,0,.45);
+    }
+    .login-card h1 { margin: 0 0 6px; font-size: 26px; color: var(--accent); }
+    .login-card p { margin: 0 0 22px; color: var(--muted); font-size: 14px; }
 
-document.getElementById('confirmRejectBtn').addEventListener('click', async () => {
-  if (!pendingReject) return;
-  const reason = rejectReasonInput.value.trim() || 'تعذر التحقق من الإيصال';
-  await supabase
-    .from('payments')
-    .update({ status: 'rejected', reject_reason: reason, reviewed_at: new Date().toISOString(), customer_notified: false })
-    .eq('id', pendingReject.rejectId);
-  pendingReject = null;
-  rejectModal.classList.add('hidden');
-  toast('تم الرفض وسيتم إشعار العميل');
-  await Promise.allSettled([loadPayments(), loadOrders(), loadStats()]);
-});
+    /* Layout */
+    .app { display: flex; min-height: 100vh; position: relative; }
+    aside {
+      width: 260px; background: var(--panel-2); border-left: 1px solid var(--border);
+      padding: 20px 14px; display: flex; flex-direction: column; gap: 6px;
+      flex-shrink: 0; z-index: 40;
+    }
+    .brand {
+      font-size: 21px; font-weight: 800; padding: 6px 10px 18px;
+      color: var(--accent); display: flex; align-items: center; justify-content: space-between;
+    }
+    .nav-btn {
+      width: 100%; text-align: right; background: transparent; color: var(--text);
+      border: 0; border-radius: 10px; padding: 11px 14px; cursor: pointer; font-size: 14px;
+      display: flex; justify-content: space-between; align-items: center; transition: .15s;
+    }
+    .nav-btn:hover { background: var(--panel); }
+    .nav-btn.active { background: var(--panel); color: var(--accent-2); font-weight: 700; border: 1px solid var(--border); }
+    .badge {
+      background: var(--danger); color: #fff; font-size: 11px;
+      padding: 2px 8px; border-radius: 999px; font-weight: 700;
+    }
+    .badge.info { background: var(--accent-2); color: #0b1120; }
 
-document.getElementById('alertsBody').addEventListener('click', async (e) => {
-  const id = e.target.dataset.readAlert;
-  const prodId = e.target.dataset.activateProd;
-  if (id) {
-    await supabase.from('price_alerts').update({ is_read_dashboard: true }).eq('id', id);
-    await loadAlerts();
-  }
-  if (prodId) {
-    await supabase.from('products').update({ status: 'active' }).eq('id', prodId);
-    toast('تم تفعيل المنتج');
-    await Promise.allSettled([loadAlerts(), loadProducts()]);
-  }
-});
+    main { flex: 1; padding: 22px; overflow-x: hidden; min-width: 0; }
+    .topbar {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 20px; gap: 12px; flex-wrap: wrap;
+      background: var(--panel); border: 1px solid var(--border);
+      padding: 12px 16px; border-radius: var(--radius);
+    }
+    .topbar-left { display: flex; align-items: center; gap: 10px; }
+    .menu-btn { display: none; padding: 6px 10px; font-size: 18px; }
 
-document.getElementById('broadcastForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const targetType = document.getElementById('broadcastTarget').value;
-  const productId = document.getElementById('broadcastProduct').value || null;
-  const recipient = document.getElementById('broadcastRecipient').value.trim() || null;
-  const messageText = document.getElementById('broadcastMessage').value.trim();
+    /* Cards & Grids */
+    .stats-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 14px; margin-bottom: 20px;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 18px; margin-bottom: 18px;
+      overflow-x: auto;
+    }
+    .card-header {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 12px; flex-wrap: wrap; margin-bottom: 14px;
+    }
+    .card-header h3 { margin: 0; }
+    .stat-label { color: var(--muted); font-size: 13px; }
+    .stat-val { font-size: 24px; font-weight: 800; margin-top: 6px; color: var(--text); }
 
-  const { error } = await supabase.from('broadcast_logs').insert({
-    target_type: targetType,
-    product_id: productId,
-    target_filter: recipient ? { recipient } : {},
-    message_text: messageText,
-    status: 'pending',
-  });
-  if (error) return toast(error.message);
-  e.target.reset();
-  toast('تم تسجيل الرسالة في سجل المراسلات');
-  await loadBroadcasts();
-});
+    /* Forms & Buttons */
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+    .filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+    input, select, textarea {
+      width: 100%; background: var(--panel-2); color: var(--text);
+      border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; font-size: 14px;
+      outline: none;
+    }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent-2); }
+    textarea { min-height: 90px; resize: vertical; }
+    .preview-box {
+      background: var(--panel-2); border: 1px dashed var(--accent-2);
+      border-radius: 10px; padding: 10px 14px; font-size: 13px; color: var(--accent-2);
+      display: flex; gap: 18px; flex-wrap: wrap; align-items: center;
+    }
+    button {
+      background: var(--accent); color: #052e16; border: 0; border-radius: 10px;
+      padding: 10px 16px; font-weight: 700; cursor: pointer; font-size: 14px; transition: .15s;
+    }
+    button:hover { opacity: .92; }
+    button.secondary { background: var(--panel-3); color: var(--text); border: 1px solid var(--border); }
+    button.danger { background: var(--danger); color: #fff; }
+    button.warn { background: var(--warn); color: #111827; }
+    button.sm { padding: 6px 10px; font-size: 12px; }
 
-document.getElementById('settingsForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const { error } = await supabase.from('settings').update({
-    brand_name: document.getElementById('setBrand').value.trim(),
-    group_jid: document.getElementById('setGroupJid').value.trim(),
-    admin_alert_phone: document.getElementById('setAdminPhone').value.trim(),
-    default_delivery_window: document.getElementById('setDelivery').value.trim(),
-    price_change_threshold: Number(document.getElementById('setThreshold').value || 0),
-    payment_instructions: document.getElementById('setPayInstructions').value.trim(),
-  }).eq('id', 1);
-  if (error) return toast(error.message);
-  toast('تم حفظ الإعدادات');
-});
+    /* Tables */
+    table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 680px; }
+    th, td { padding: 11px 10px; border-bottom: 1px solid var(--border); text-align: right; vertical-align: middle; }
+    th { color: var(--muted); font-weight: 700; background: var(--panel-2); }
+    .proof-img {
+      width: 66px; height: 66px; object-fit: cover; border-radius: 8px;
+      border: 1px solid var(--border); cursor: zoom-in;
+    }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .pill {
+      display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      background: var(--panel-3); color: var(--text);
+    }
+    .pill.green { background: rgba(34,197,94,.2); color: #4ade80; }
+    .pill.red { background: rgba(239,68,68,.2); color: #f87171; }
+    .pill.yellow { background: rgba(245,158,11,.2); color: #fbbf24; }
+    .pill.blue { background: rgba(56,189,248,.2); color: #38bdf8; }
 
-document.getElementById('courierForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const { error } = await supabase.from('couriers').insert({
-    name: document.getElementById('courierName').value.trim(),
-    phone: document.getElementById('courierPhone').value.trim(),
-    zone: document.getElementById('courierZone').value.trim() || null,
-  });
-  if (error) return toast(error.message);
-  e.target.reset();
-  toast('تمت إضافة المندوب');
-  await loadCouriersAndCategories();
-});
+    /* Modals & Lightbox */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0,0,0,.72); z-index: 90;
+      display: grid; place-items: center; padding: 16px;
+    }
+    .modal {
+      width: 100%; max-width: 520px; background: var(--panel);
+      border: 1px solid var(--border); border-radius: 16px; padding: 22px;
+      max-height: 90vh; overflow-y: auto;
+    }
+    .lightbox-img {
+      max-width: 100%; max-height: 70vh; border-radius: 12px; display: block; margin: 0 auto 14px;
+    }
+    .toast {
+      position: fixed; bottom: 20px; left: 20px; background: var(--panel-2);
+      border: 1px solid var(--accent); color: var(--text); padding: 12px 18px;
+      border-radius: 12px; z-index: 120; box-shadow: 0 10px 25px rgba(0,0,0,.45);
+    }
 
-syncAuth();
+    /* Mobile */
+    .drawer-overlay {
+      position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 30;
+    }
+    @media (max-width: 900px) {
+      .menu-btn { display: inline-flex; }
+      aside {
+        position: fixed; top: 0; right: -270px; bottom: 0; transition: right .2s ease;
+      }
+      aside.open { right: 0; }
+      main { padding: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <!-- تسجيل الدخول -->
+  <section id="loginView" class="login-wrap">
+    <form id="loginForm" class="login-card">
+      <h1>🛒 بياع — Admin</h1>
+      <p>سجّل دخول الأدمن لإدارة المنتجات، المدفوعات، الطلبات، والأسعار</p>
+      <div style="margin-bottom:12px;">
+        <label>البريد الإلكتروني</label>
+        <input type="email" id="emailInput" required placeholder="admin@bayaa.local" />
+      </div>
+      <div style="margin-bottom:16px;">
+        <label>كلمة المرور</label>
+        <input type="password" id="passwordInput" required placeholder="••••••••" />
+      </div>
+      <button type="submit" style="width:100%;">دخول للوحة التحكم</button>
+    </form>
+  </section>
+
+  <!-- التطبيق الرئيسي -->
+  <section id="appView" class="app hidden">
+    <div id="drawerOverlay" class="drawer-overlay hidden"></div>
+    <aside id="sidebar">
+      <div class="brand">
+        <span>🛒 بياع — Admin</span>
+        <button id="closeDrawerBtn" class="secondary sm menu-btn" type="button">✕</button>
+      </div>
+      <button class="nav-btn active" data-tab="stats">📊 الإحصائيات</button>
+      <button class="nav-btn" data-tab="payments">
+        💳 مراجعة الدفع <span id="pendingPaymentsBadge" class="badge">0</span>
+      </button>
+      <button class="nav-btn" data-tab="orders">📦 جميع الطلبات</button>
+      <button class="nav-btn" data-tab="products">🛍️ المنتجات والأقسام</button>
+      <button class="nav-btn" data-tab="alerts">
+        ⚠️ تنبيهات الأسعار <span id="alertsBadge" class="badge">0</span>
+      </button>
+      <button class="nav-btn" data-tab="broadcast">📣 المراسلات والفلترة</button>
+      <button class="nav-btn" data-tab="settings">⚙️ الإعدادات والمندوبين</button>
+      <div style="margin-top:auto;">
+        <button id="logoutBtn" class="secondary" style="width:100%;">تسجيل الخروج</button>
+      </div>
+    </aside>
+
+    <main>
+      <div class="topbar">
+        <div class="topbar-left">
+          <button id="openDrawerBtn" class="secondary menu-btn" type="button">☰</button>
+          <h2 id="pageTitle" style="margin:0;font-size:20px;">الإحصائيات</h2>
+        </div>
+        <div class="filters">
+          <button id="refreshBtn" class="secondary sm">🔄 تحديث البيانات</button>
+        </div>
+      </div>
+
+      <!-- 1. الإحصائيات -->
+      <div id="tab-stats" class="tab-panel">
+        <div id="statsCards" class="stats-grid"></div>
+        <div class="card">
+          <div class="card-header"><h3>أكثر المنتجات مبيعاً</h3></div>
+          <table>
+            <thead>
+              <tr><th>الكود</th><th>المنتج</th><th>الطلبات</th><th>الإجمالي</th><th>الربح التقديري</th></tr>
+            </thead>
+            <tbody id="topProductsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 2. مراجعة الدفع -->
+      <div id="tab-payments" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <h3>مراجعة إيصالات الدفع</h3>
+            <div class="filters">
+              <select id="paymentFilter" style="width:auto;min-width:150px;">
+                <option value="all">كل الحالات</option>
+                <option value="pending" selected>بانتظار المراجعة (pending)</option>
+                <option value="approved">مقبول (approved)</option>
+                <option value="rejected">مرفوض (rejected)</option>
+              </select>
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>الفاتورة</th><th>العميل</th><th>المنتج</th><th>المبلغ</th>
+                <th>الإيصال</th><th>الحالة</th><th>المندوب</th><th>إجراء</th>
+              </tr>
+            </thead>
+            <tbody id="paymentsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 3. الطلبات -->
+      <div id="tab-orders" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header">
+            <h3>سجل الطلبات الكامل</h3>
+            <div class="filters">
+              <input id="orderSearch" placeholder="بحث برقم الفاتورة أو اسم/رقم العميل..." style="width:240px;" />
+              <select id="orderStatusFilter" style="width:auto;min-width:150px;">
+                <option value="all">كل الحالات</option>
+                <option value="pending_payment">pending_payment</option>
+                <option value="under_review">under_review</option>
+                <option value="approved">approved</option>
+                <option value="assigned_courier">assigned_courier</option>
+                <option value="delivered">delivered</option>
+                <option value="rejected">rejected</option>
+              </select>
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>الفاتورة</th><th>العميل</th><th>المنتج</th><th>الكمية</th>
+                <th>الإجمالي</th><th>الحالة</th><th>المندوب</th><th>تحكم</th>
+              </tr>
+            </thead>
+            <tbody id="ordersBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 4. المنتجات والأقسام -->
+      <div id="tab-products" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header"><h3>إضافة قسم جديد</h3></div>
+          <form id="categoryForm" class="grid-2">
+            <input id="catName" placeholder="اسم القسم (مثال: إكسسوارات)" required />
+            <input id="catSlug" placeholder="Slug (مثال: accessories)" required />
+            <button type="submit">إضافة قسم</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3>إضافة / تحديث منتج</h3></div>
+          <form id="productForm" class="grid-2">
+            <input id="prodCode" placeholder="الكود (مثال: PRD102)" required />
+            <select id="prodCategory"></select>
+            <input id="prodTitle" placeholder="اسم المنتج" required />
+            <input id="prodAmazonUrl" placeholder="رابط أمازون (اختياري)" />
+            <input id="prodImageUrl" placeholder="رابط صورة المنتج" />
+            <input id="prodBasePrice" type="number" step="0.01" placeholder="السعر الأساسي" required />
+            <select id="prodProfitType">
+              <option value="fixed">ربح ثابت (EGP)</option>
+              <option value="percent">نسبة مئوية (%)</option>
+            </select>
+            <input id="prodProfitValue" type="number" step="0.01" placeholder="قيمة الربح" required />
+            <select id="prodStatus">
+              <option value="active">active (نشر تلقائي)</option>
+              <option value="paused">paused (متوقف)</option>
+            </select>
+            <button type="submit">حفظ المنتج</button>
+          </form>
+          <div id="pricePreview" class="preview-box" style="margin-top:12px;">
+            <span>السعر النهائي المتوقع: <strong>0.00 EGP</strong></span>
+            <span>صافي الربح للقطعة: <strong>0.00 EGP</strong></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>قائمة المنتجات</h3>
+            <input id="productSearch" placeholder="بحث بالكود أو اسم المنتج..." style="width:240px;" />
+          </div>
+          <table>
+            <thead>
+              <tr><th>الكود</th><th>المنتج</th><th>القسم</th><th>الأساسي</th><th>النهائي</th><th>الحالة</th><th>تحكم</th></tr>
+            </thead>
+            <tbody id="productsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 5. تنبيهات الأسعار -->
+      <div id="tab-alerts" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header"><h3>تنبيهات تغير أسعار أمازون</h3></div>
+          <table>
+            <thead>
+              <tr><th>المنتج</th><th>الأساسي</th><th>النهائي</th><th>الفرق</th><th>واتساب</th><th>تحكم</th></tr>
+            </thead>
+            <tbody id="alertsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 6. المراسلات والفلترة -->
+      <div id="tab-broadcast" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header"><h3>إرسال رسالة / حملة</h3></div>
+          <form id="broadcastForm" class="grid-2">
+            <select id="broadcastTarget">
+              <option value="group">الجروب الموحد</option>
+              <option value="all_customers">كل العملاء (خاص)</option>
+              <option value="product_buyers">مشتروا منتج محدد</option>
+              <option value="single">عميل محدد (JID أو رقم)</option>
+            </select>
+            <select id="broadcastProduct"></select>
+            <input id="broadcastRecipient" placeholder="رقم أو JID للعميل (للفردي فقط)" />
+            <div style="grid-column: 1 / -1;">
+              <textarea id="broadcastMessage" placeholder="اكتب نص الرسالة هنا..." required></textarea>
+            </div>
+            <button type="submit">إضافة لقائمة الإرسال (Broadcast Log)</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3>سجل المراسلات</h3></div>
+          <table>
+            <thead><tr><th>النوع</th><th>الرسالة</th><th>الحالة</th><th>التاريخ</th></tr></thead>
+            <tbody id="broadcastsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 7. الإعدادات والمندوبين -->
+      <div id="tab-settings" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-header"><h3>إعدادات النظام</h3></div>
+          <form id="settingsForm" class="grid-2">
+            <input id="setBrand" placeholder="اسم البراند" />
+            <input id="setGroupJid" placeholder="Group JID" />
+            <input id="setAdminPhone" placeholder="رقم تنبيه المدير (201...)" />
+            <input id="setDelivery" placeholder="مدة التوصيل الافتراضية" />
+            <input id="setThreshold" type="number" step="0.01" placeholder="حد تغير السعر" />
+            <div style="grid-column:1 / -1;">
+              <textarea id="setPayInstructions" placeholder="تعليمات الدفع"></textarea>
+            </div>
+            <button type="submit">حفظ الإعدادات</button>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3>إضافة مندوب توصيل</h3></div>
+          <form id="courierForm" class="grid-2">
+            <input id="courierName" placeholder="اسم المندوب" required />
+            <input id="courierPhone" placeholder="رقم المندوب" required />
+            <input id="courierZone" placeholder="المنطقة" />
+            <button type="submit">إضافة مندوب</button>
+          </form>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- Lightbox لعرض الإيصال -->
+  <div id="lightboxModal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width:680px;text-align:center;">
+      <img id="lightboxImg" class="lightbox-img" src="" alt="إيصال الدفع" />
+      <div class="filters" style="justify-content:center;">
+        <a id="lightboxDownload" href="#" target="_blank" rel="noopener"><button type="button" class="secondary sm">فتح بالحجم الكامل</button></a>
+        <button id="closeLightboxBtn" type="button" class="danger sm">إغلاق</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal رفض الدفع -->
+  <div id="rejectModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <h3 style="margin-top:0;">رفض إيصال الدفع</h3>
+      <label>اختر سبب جاهز</label>
+      <select id="rejectPreset" style="margin-bottom:10px;">
+        <option value="المبلغ المحول غير مطابق لقيمة الفاتورة.">المبلغ غير مطابق للفاتورة</option>
+        <option value="صورة الإيصال غير واضحة، يرجى إعادة الإرسال.">صورة الإيصال غير واضحة</option>
+        <option value="تم استخدام هذا الإيصال مسبقاً.">إيصال مكرر</option>
+        <option value="">سبب آخر (اكتبه بالأسفل)</option>
+      </select>
+      <label>تفاصيل السبب</label>
+      <textarea id="rejectReasonInput" placeholder="اكتب سبب الرفض للعميل..."></textarea>
+      <div class="filters" style="margin-top:14px;justify-content:flex-end;">
+        <button id="cancelRejectBtn" type="button" class="secondary">إلغاء</button>
+        <button id="confirmRejectBtn" type="button" class="danger">تأكيد الرفض</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal تعديل منتج -->
+  <div id="editProductModal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width:600px;">
+      <h3 style="margin-top:0;">تعديل المنتج</h3>
+      <form id="editProductForm" class="grid-2">
+        <input type="hidden" id="editProdId" />
+        <div>
+          <label>الكود</label>
+          <input id="editProdCode" disabled />
+        </div>
+        <div>
+          <label>القسم</label>
+          <select id="editProdCategory"></select>
+        </div>
+        <div style="grid-column:1 / -1;">
+          <label>اسم المنتج</label>
+          <input id="editProdTitle" required />
+        </div>
+        <div>
+          <label>السعر الأساسي</label>
+          <input id="editProdBasePrice" type="number" step="0.01" required />
+        </div>
+        <div>
+          <label>نوع الربح</label>
+          <select id="editProdProfitType">
+            <option value="fixed">ربح ثابت (EGP)</option>
+            <option value="percent">نسبة مئوية (%)</option>
+          </select>
+        </div>
+        <div>
+          <label>قيمة الربح</label>
+          <input id="editProdProfitValue" type="number" step="0.01" required />
+        </div>
+        <div>
+          <label>الحالة</label>
+          <select id="editProdStatus">
+            <option value="active">active</option>
+            <option value="paused">paused</option>
+            <option value="out_of_stock">out_of_stock</option>
+          </select>
+        </div>
+        <div>
+          <label>رابط أمازون</label>
+          <input id="editProdAmazonUrl" />
+        </div>
+        <div>
+          <label>رابط الصورة</label>
+          <input id="editProdImageUrl" />
+        </div>
+        <div style="grid-column:1 / -1;">
+          <label style="display:flex;gap:8px;align-items:center;cursor:pointer;">
+            <input type="checkbox" id="editProdAutoPause" style="width:auto;" />
+            إيقاف المنتج تلقائياً عند تغير السعر (auto_pause_on_change)
+          </label>
+        </div>
+        <div id="editPricePreview" class="preview-box" style="grid-column:1 / -1;"></div>
+        <div class="filters" style="grid-column:1 / -1;justify-content:flex-end;">
+          <button type="button" id="cancelEditProdBtn" class="secondary">إلغاء</button>
+          <button type="submit">حفظ التعديلات</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal تنبيه منتج مع Anti-Ban Delay -->
+  <div id="alertProductModal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width:560px;">
+      <h3 style="margin-top:0;">إرسال تنبيه للمنتج: <span id="alertProdTitle" style="color:var(--accent-2);"></span></h3>
+      <form id="alertProductForm" class="grid-2">
+        <input type="hidden" id="alertProdId" />
+        <div style="grid-column:1 / -1;">
+          <label>الجمهور المستهدف</label>
+          <select id="alertTargetType">
+            <option value="product_buyers">مشتروا هذا المنتج فقط (خاص)</option>
+            <option value="all_customers">كل العملاء في الخاص</option>
+            <option value="group">الجروب الموحد فقط</option>
+          </select>
+        </div>
+        <div>
+          <label>أقل تأخير بين الرسائل (ثانية)</label>
+          <input id="alertDelayMin" type="number" min="3" value="8" required />
+        </div>
+        <div>
+          <label>أقصى تأخير بين الرسائل (ثانية)</label>
+          <input id="alertDelayMax" type="number" min="5" value="18" required />
+        </div>
+        <div>
+          <label>حجم الدفعة (Batch Size)</label>
+          <input id="alertBatchSize" type="number" min="1" value="15" required />
+        </div>
+        <div>
+          <label>راحة بعد كل دفعة (ثانية)</label>
+          <input id="alertBatchPause" type="number" min="10" value="90" required />
+        </div>
+        <div style="grid-column:1 / -1;">
+          <label>نص التنبيه</label>
+          <textarea id="alertMessageText" required></textarea>
+        </div>
+        <div class="filters" style="grid-column:1 / -1;justify-content:flex-end;">
+          <button type="button" id="cancelAlertProdBtn" class="secondary">إلغاء</button>
+          <button type="submit">جدولة الإرسال الآمن</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
