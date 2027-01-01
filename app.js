@@ -5,6 +5,7 @@ const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
+let customersCache = [];
 let couriersCache = [];
 let categoriesCache = [];
 let productsCache = [];
@@ -154,6 +155,7 @@ document.getElementById('logoutBtn').addEventListener('click', async () => {
 // Tabs
 const titles = {
   stats: 'الإحصائيات',
+  customers: 'العملاء',
   payments: 'مراجعة الدفع',
   orders: 'جميع الطلبات',
   products: 'المنتجات والأقسام',
@@ -195,6 +197,7 @@ async function loadAll({ silent = false } = {}) {
       loadAlerts(),
       loadBroadcasts(),
       loadSettings(),
+      loadCustomers(),
     ]);
 
     const failed = results.filter((r) => r.status === 'rejected');
@@ -426,6 +429,98 @@ document.getElementById('alertProductForm').addEventListener('submit', async (e)
   await loadBroadcasts();
 });
 
+async function loadCustomers() {
+  const [{ data: custs, error: cErr }, { data: ords, error: oErr }] = await Promise.all([
+    supabase.from('customers').select('*').order('updated_at', { ascending: false }),
+    supabase.from('orders').select('id, order_number, customer_jid, qty, total_amount, status, created_at, products(title, code)').order('created_at', { ascending: false }),
+  ]);
+  if (cErr || oErr) {
+    console.error('loadCustomers error:', cErr || oErr);
+    return;
+  }
+
+  const ordersByJid = new Map();
+  for (const o of ords || []) {
+    if (!o.customer_jid) continue;
+    if (!ordersByJid.has(o.customer_jid)) ordersByJid.set(o.customer_jid, []);
+    ordersByJid.get(o.customer_jid).push(o);
+  }
+
+  customersCache = (custs || []).map((c) => {
+    const list = ordersByJid.get(c.jid) || [];
+    const totalSpent = list
+      .filter((x) => ['approved', 'assigned_courier', 'delivered'].includes(x.status))
+      .reduce((sum, x) => sum + Number(x.total_amount || 0), 0);
+    return { ...c, orders: list, ordersCount: list.length, totalSpent };
+  });
+
+  renderCustomers();
+}
+
+function renderCustomers() {
+  const q = (document.getElementById('customerSearch')?.value || '').trim().toLowerCase();
+  const filter = document.getElementById('customerOrdersFilter')?.value || 'all';
+
+  const rows = customersCache.filter((c) => {
+    const matchFilter =
+      filter === 'all' ||
+      (filter === 'has_orders' && c.ordersCount > 0) ||
+      (filter === 'no_orders' && c.ordersCount === 0);
+    const matchQ =
+      !q ||
+      (c.full_name || '').toLowerCase().includes(q) ||
+      (c.phone || '').toLowerCase().includes(q) ||
+      (c.jid || '').toLowerCase().includes(q) ||
+      (c.default_address || '').toLowerCase().includes(q);
+    return matchFilter && matchQ;
+  });
+
+  document.getElementById('customersBody').innerHTML =
+    rows.map((c) => `
+      <tr>
+        <td><strong>${c.full_name || 'بدون اسم'}</strong></td>
+        <td>${c.phone || '-'}<br><small style="color:var(--muted)">${c.jid}</small></td>
+        <td>${c.default_address || '-'}</td>
+        <td>${c.ordersCount}</td>
+        <td><strong>${c.totalSpent.toFixed(2)} EGP</strong></td>
+        <td><button class="sm secondary" data-view-customer="${c.jid}">عرض الطلبات</button></td>
+      </tr>
+    `).join('') || '<tr><td colspan="6">لا يوجد عملاء مطابقون</td></tr>';
+}
+
+document.getElementById('customerSearch')?.addEventListener('input', renderCustomers);
+document.getElementById('customerOrdersFilter')?.addEventListener('change', renderCustomers);
+
+const customerModal = document.getElementById('customerModal');
+document.getElementById('closeCustomerModalBtn')?.addEventListener('click', () => customerModal.classList.add('hidden'));
+
+document.getElementById('customersBody')?.addEventListener('click', (e) => {
+  const jid = e.target.dataset.viewCustomer;
+  if (!jid) return;
+  const c = customersCache.find((x) => x.jid === jid);
+  if (!c) return;
+
+  document.getElementById('customerModalTitle').textContent = `طلبات: ${c.full_name || c.jid}`;
+  document.getElementById('customerMeta').innerHTML = `
+    <span>الاسم: <strong>${c.full_name || '-'}</strong></span>
+    <span>الرقم: <strong>${c.phone || '-'}</strong></span>
+    <span>العنوان: <strong>${c.default_address || '-'}</strong></span>
+  `;
+  document.getElementById('customerOrdersBody').innerHTML =
+    (c.orders || []).map((o) => `
+      <tr>
+        <td><code>${o.order_number}</code></td>
+        <td>${o.products?.title || '-'}</td>
+        <td>${o.qty}</td>
+        <td>${o.total_amount}</td>
+        <td>${statusPill(o.status)}</td>
+        <td>${new Date(o.created_at).toLocaleDateString('ar-EG')}</td>
+      </tr>
+    `).join('') || '<tr><td colspan="6">لا توجد طلبات لهذا العميل</td></tr>';
+
+  customerModal.classList.remove('hidden');
+});
+
 // Payments & Proof Images
 async function resolveProofUrl(pay) {
   let raw = (pay.screenshot_path || pay.screenshot_url || '').trim();
@@ -621,6 +716,7 @@ async function loadBroadcasts() {
 async function loadSettings() {
   const { data } = await supabase.from('settings').select('*').eq('id', 1).maybeSingle();
   if (!data) return;
+  document.getElementById('setVodafoneCash').value = data.vodafone_cash_number || '';
   document.getElementById('setBrand').value = data.brand_name || '';
   document.getElementById('setGroupJid').value = data.group_jid || '';
   document.getElementById('setAdminPhone').value = data.admin_alert_phone || '';
