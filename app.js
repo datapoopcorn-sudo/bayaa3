@@ -360,55 +360,28 @@ document.getElementById('trackerBody')?.addEventListener('click', async (e) => {
   if (syncId) {
     const prod = productsCache.find((p) => p.id === syncId);
     if (!prod?.amazon_url) return toast('المنتج ليس له رابط أمازون');
-    try {
-      const meta = await fetchAmazonMeta(prod.amazon_url);
-      if (meta.blocked || meta.price == null) {
-        return toast('أمازون حجب القراءة التلقائية؛ عدّل السعر من زر تعديل');
-      }
-      await supabase
-        .from('products')
-        .update({
-          title: meta.title || prod.title,
-          image_url: meta.imageUrl || prod.image_url,
-          last_amazon_price: meta.price,
-          last_checked_at: new Date().toISOString(),
-        })
-        .eq('id', prod.id);
-      toast(`تم تحديث ${prod.code} (سعر أمازون: ${meta.price})`);
-      await loadProducts();
-      renderTracker();
-    } catch (err) {
-      toast(err.message);
-    }
+    const { error } = await supabase
+      .from('products')
+      .update({ sync_requested: true, sync_error: null })
+      .eq('id', prod.id);
+    if (error) return toast('فشل إرسال الطلب: ' + error.message);
+    toast(`تم إرسال طلب تحديث ${prod.code} للبوت المحلي...`);
+    return;
   }
 });
 
 document.getElementById('checkAllAmazonBtn')?.addEventListener('click', async () => {
-  const targets = productsCache.filter((p) => p.monitor_enabled && p.amazon_url);
-  if (!targets.length) return toast('لا توجد منتجات مفعّلة للمراقبة');
+  const ids = productsCache
+    .filter((p) => p.monitor_enabled && p.amazon_url)
+    .map((p) => p.id);
+  if (!ids.length) return toast('لا توجد منتجات مفعّلة للمراقبة');
 
-  let updated = 0;
-  for (const prod of targets) {
-    try {
-      const meta = await fetchAmazonMeta(prod.amazon_url);
-      if (meta.price != null) {
-        await supabase
-          .from('products')
-          .update({
-            title: meta.title || prod.title,
-            image_url: meta.imageUrl || prod.image_url,
-            last_amazon_price: meta.price,
-            last_checked_at: new Date().toISOString(),
-          })
-          .eq('id', prod.id);
-        updated++;
-      }
-    } catch (_) {}
-    await new Promise((r) => setTimeout(r, 1500));
-  }
-  toast(`تم تحديث ${updated} من ${targets.length} منتج`);
-  await loadProducts();
-  renderTracker();
+  const { error } = await supabase
+    .from('products')
+    .update({ sync_requested: true, sync_error: null })
+    .in('id', ids);
+  if (error) return toast('فشل إرسال الطلب: ' + error.message);
+  toast(`تم إرسال طلب تحديث لـ ${ids.length} منتج للبوت المحلي`);
 });
 
 const priceReportModal = document.getElementById('priceReportModal');
